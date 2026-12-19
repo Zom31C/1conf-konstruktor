@@ -1,0 +1,190 @@
+"""Сборка выгрузки XML и локальные проверки связей."""
+
+import re
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+from bsl_trans_form import bsl_to_xml, xml_to_bsl
+from bsl_trans_form.verify import compare_xml
+from bsl_trans_form.xmlio import read_form, serialize
+from mxlbuilder import document_from_dict, read_bytes, write_document
+from mxlbuilder.convert import convert
+from mxlbuilder.validation import validate
+
+from .metadata import descriptor, encoded
+from .project import Project, inside, load_json
+
+
+def bsl(base, text, file):
+    if file is None:
+        return (text or "").lstrip("\ufeff")
+    path = inside(base, file)
+    if path.suffix.casefold() != ".bsl":
+        raise ValueError(f"Ожидается исходник .bsl: {file}")
+    return path.read_text(encoding="utf-8-sig")
+
+
+def add_main(root, name):
+    """Дополняем простые макеты из bsl-trans-form основным реквизитом обработки."""
+    attrs = root.find("Attributes")
+    if attrs is None:
+        attrs = ET.Element("Attributes")
+        index = next(
+            (i for i, n in enumerate(root) if n.tag in ("Parameters", "Commands")), len(root)
+        )
+        root.insert(index, attrs)
+    expected = f"cfg:ExternalDataProcessorObject.{name}"
+    main = [a for a in attrs if a.findtext("MainAttribute") == "true"]
+    if main:
+        if len(main) != 1 or expected not in [
+            t.text for t in main[0].findall("Type/*") if t.tag == "v8:Type"
+        ]:
+            raise ValueError(f"Основной реквизит должен иметь тип ВнешняяОбработкаОбъект.{name}")
+        return
+    if any(a.get("name", "").casefold() == "объект" for a in attrs):
+        raise ValueError("Укажите Объект.ОсновнойРеквизит = Истина в описании реквизита")
+    number = max((int(a.get("id", "0")) for a in attrs), default=0) + 1
+    attr = ET.SubElement(attrs, "Attribute", name="Объект", id=str(number))
+    ET.SubElement(ET.SubElement(attr, "Type"), "v8:Type").text = expected
+    ET.SubElement(attr, "MainAttribute").text = "true"
+
+
+def form_info(root):
+    return {
+        "attributes": [node.get("name") for node in root.findall("Attributes/Attribute")],
+        "commands": {
+            node.get("name"): node.findtext("Action") for node in root.findall("Commands/Command")
+        },
+        "events": sorted((node.text or "") for node in root.iter("Event")),
+        "fields": sorted(node.text for node in root.iter("DataPath") if node.text),
+        "buttons": sorted(node.text for node in root.iter("CommandName") if node.text),
+    }
+
+
+def check_links(root, info, module):
+    procedures = {
+        m.casefold()
+        for m in re.findall(r"(?im)^[ \t]*(?:процедура|procedure)\s+(\w+)\s*\(", module)
+    }
+    commands = {key.casefold() for key in info["commands"]}
+    for button in info["buttons"]:
+        if (
+            button.casefold().startswith("form.command.")
+            and button.split(".")[-1].casefold() not in commands
+        ):
+            raise ValueError(f"Не найдена команда кнопки {button}")
+    for key, action in info["commands"].items():
+        if not action:
+            raise ValueError(f"Для команды {key} не указано Действие")
+    for action in [*info["commands"].values(), *info["events"]]:
+        if action and action.casefold() not in procedures:
+            raise ValueError(f"В модуле формы нет процедуры {action}")
+    attrs = {a.get("name").casefold(): a for a in root.findall("Attributes/Attribute")}
+    for path in info["fields"]:
+        parts = path.casefold().split(".")
+        if parts[0] not in attrs:
+            raise ValueError(f"Не найден реквизит для пути к данным {path}")
+        columns = attrs[parts[0]].findall("Columns/Column")
+        if (
+            columns
+            and len(parts) > 1
+            and parts[1] not in {c.get("name").casefold() for c in columns}
+        ):
+            raise ValueError(f"Не найдена колонка для пути к данным {path}")
+
+
+def template_info(doc):
+    return {
+        "areas": sorted(a.name for a in doc.named_items),
+        "parameters": sorted(doc.parameters(include_templates=True)),
+    }
+
+
+def layout_document(base, template, target):
+    if template.source is not None:
+        path = inside(base, template.source)
+        if path.suffix.casefold() != ".json":
+            if path.suffix.casefold() not in {
+                ".mxl",
+                ".xml",
+                ".xlsx",
+                ".xlsm",
+                ".docx",
+                ".md",
+                ".markdown",
+                ".html",
+                ".htm",
+            }:
+                raise ValueError(f"Неизвестный формат макета {path.name}")
+            convert(path, target, sheet=template.sheet, area_name=template.area)
+            return read_bytes(target.read_bytes())
+        spec = load_json(path)
+    else:
+        spec = template.document
+    if not spec:
+        raise ValueError("Пустое описание табличного документа")
+    doc = document_from_dict(spec)
+    write_document(doc, target)
+    return read_bytes(target.read_bytes())
+
+
+def render(spec: Project, base: Path, folder: Path):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{spec.name}.xml").write_bytes(descriptor(spec))
+    obj = folder / spec.name
+    default = spec.default_form or spec.forms[0].name
+    result = {
+        "name": spec.name,
+        "default_form": default,
+        "forms": {},
+        "templates": {},
+        "warnings": [],
+    }
+    code = bsl(base, spec.object_module, spec.object_module_file)
+    if code.strip():
+        available = {t.name.casefold() for t in spec.templates}
+        for key in re.findall(
+            r'(?im)^[^/\n"]*?\b(?:ПолучитьМакет|GetTemplate)\s*\(\s*"(\w+)"\s*\)', code
+        ):
+            if key.casefold() not in available:
+                result["warnings"].append(
+                    f"В модуле объекта указан макет {key}, которого нет в проекте"
+                )
+        (obj / "Ext").mkdir(parents=True)
+        (obj / "Ext/ObjectModule.bsl").write_bytes(encoded(code))
+    for form in spec.forms:
+        try:
+            target = obj / "Forms" / form.name / "Ext"
+            target.mkdir(parents=True)
+            (obj / "Forms" / f"{form.name}.xml").write_bytes(descriptor(spec, "Form", form))
+            root = read_form(bsl_to_xml(bsl(base, form.layout, form.layout_file)))
+            if form.name == default:
+                add_main(root, spec.name)
+            xml = serialize(root)
+            compare_xml(xml, bsl_to_xml(xml_to_bsl(xml)))
+            module = bsl(base, form.module, form.module_file)
+            info = form_info(root)
+            check_links(root, info, module)
+            result["forms"][form.name] = info
+            (target / "Form.xml").write_bytes(encoded(xml))
+            if module.strip():
+                (target / "Form").mkdir()
+                (target / "Form/Module.bsl").write_bytes(encoded(module))
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"Форма {form.name}: {exc}") from exc
+    for template in spec.templates:
+        try:
+            target = obj / "Templates" / template.name / "Ext"
+            target.mkdir(parents=True)
+            (obj / "Templates" / f"{template.name}.xml").write_bytes(
+                descriptor(spec, "Template", template)
+            )
+            doc = layout_document(base, template, target / "Template.xml")
+            report = validate(doc)
+            if not report["valid"]:
+                raise ValueError(", ".join(report["errors"]))
+            result["warnings"].extend(f"{template.name}: {w}" for w in report["warnings"])
+            result["templates"][template.name] = template_info(doc)
+        except Exception as exc:
+            raise ValueError(f"Макет {template.name}: {exc}") from exc
+    return result

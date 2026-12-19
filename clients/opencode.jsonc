@@ -1,0 +1,24 @@
+{
+  "mcp": {
+    "servers": {
+      "1conf-konstruktor": {
+        "type": "local",
+        "command": [
+          "D:/Projects/1conf-konstruktor/.venv/Scripts/python.exe",
+          "-I",
+          "-X",
+          "utf8",
+          "-m",
+          "konstruktor",
+          "serve",
+          "--root",
+          "D:/Projects/1conf-konstruktor/work"
+        ],
+        "protocol": "legacy",
+        "timeout": {
+          "execution": 600000
+        }
+      }
+    }
+  }
+}

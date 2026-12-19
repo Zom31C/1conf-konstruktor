@@ -1,0 +1,22 @@
+{
+  "columns": 3,
+  "columnWidths": {"0": 300, "1": 125, "2": 160},
+  "fonts": {
+    "heading": {"face": "Arial", "size": 16, "bold": true},
+    "bold": {"face": "Arial", "size": 10, "bold": true}
+  },
+  "styles": {
+    "title": {"font": "heading", "textColor": "#173451", "vAlign": "Center"},
+    "label": {"font": "bold", "backColor": "#173451", "textColor": "#FFFFFF", "vAlign": "Center"},
+    "item": {"wrap": true, "vAlign": "Center"},
+    "number": {"hAlign": "Right", "vAlign": "Center"},
+    "sum": {"font": "bold", "backColor": "#D6F1EA", "textColor": "#0A5246", "hAlign": "Right", "vAlign": "Center"}
+  },
+  "rows": [
+    {"height": 140, "cells": [{"text": "Расчёт стоимости", "style": "title", "merge": 2}]},
+    {"height": 90, "cells": [{"text": "Услуга", "style": "label"}, {"text": "Количество", "style": "label"}, {"text": "Цена, руб.", "style": "label"}]},
+    {"cells": [{"parameter": "Услуга", "style": "item"}, {"parameter": "Количество", "style": "number"}, {"parameter": "Цена", "style": "number"}]},
+    {"height": 95, "cells": [{"text": "Итого, руб.", "style": "sum", "merge": 1}, {"parameter": "Сумма", "style": "sum"}]}
+  ],
+  "areas": {"Шапка": {"rows": [0, 1]}, "Позиция": {"rows": [2, 2]}, "Итог": {"rows": [3, 3]}}
+}

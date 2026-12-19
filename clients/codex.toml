@@ -1,0 +1,5 @@
+[mcp_servers.1conf-konstruktor]
+command = "D:/Projects/1conf-konstruktor/.venv/Scripts/python.exe"
+args = ["-I", "-X", "utf8", "-m", "konstruktor", "serve", "--root", "D:/Projects/1conf-konstruktor/work"]
+startup_timeout_sec = 30
+tool_timeout_sec = 600

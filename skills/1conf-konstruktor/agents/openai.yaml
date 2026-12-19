@@ -1,0 +1,4 @@
+interface:
+  display_name: "1conf-konstruktor"
+  short_description: "Сборка внешних обработок 1С с формами и макетами"
+  default_prompt: "Используй $1conf-konstruktor, чтобы создать внешнюю обработку 1С, собрать .epf и проверить результат."

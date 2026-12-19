@@ -1,0 +1,89 @@
+"""Консоль выдаёт результаты в JSON, ошибки — в stderr."""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from .clients import config
+from .project import Project, example
+from .service import Service
+
+
+def parser():
+    cli = argparse.ArgumentParser(
+        prog="1conf-konstruktor", description="Конструктор внешних обработок 1С"
+    )
+    commands = cli.add_subparsers(dest="action", required=True)
+
+    def platform_command(name, help):
+        cmd = commands.add_parser(name, help=help)
+        cmd.add_argument("--ibcmd", help="путь к утилите ibcmd платформы 1С")
+        cmd.add_argument("--cf", help="файл .cf для загрузки в одноразовую базу")
+        return cmd
+
+    platform_command("doctor", "проверить окружение и наличие 1С")
+    client = commands.add_parser("config", help="показать настройки MCP для клиента")
+    client.add_argument("client", choices=("codex", "claude", "opencode", "opencode-v1", "json"))
+    client.add_argument("--root", type=Path, default=Path.cwd())
+    commands.add_parser("schema", help="вывести JSON Schema проекта")
+    for action, description in (
+        ("init", "создать проект"),
+        ("example", "вывести готовый проект в JSON"),
+    ):
+        cmd = commands.add_parser(action, help=description)
+        if action == "init":
+            cmd.add_argument("folder", help="новая папка для исходников")
+        cmd.add_argument("--name", default="РасчетУслуг")
+        cmd.add_argument("--title", default=None)
+    check = commands.add_parser("check", help="проверить проект локально без 1С")
+    sources = commands.add_parser("sources", help="записать комплект XML для Конфигуратора")
+    build = platform_command("build", "собрать EPF и проверить обратной выгрузкой")
+    for cmd in (check, sources, build):
+        cmd.add_argument("project", help="папка проекта, JSON-файл или - для JSON из stdin")
+    sources.add_argument("folder", help="новый каталог XML")
+    build.add_argument("-o", "--output", default="", help="по умолчанию out/<Имя>.epf в проекте")
+    build.add_argument(
+        "--force", action="store_true", help="заменить существующий EPF после проверки"
+    )
+    platform_command("inspect", "показать состав готовой обработки").add_argument("path")
+    serve = platform_command("serve", "запустить сервер MCP stdio")
+    serve.add_argument("--root", type=Path, default=Path.cwd(), help="рабочая папка MCP")
+    return cli
+
+
+def main():
+    args = vars(parser().parse_args())
+    action = args.pop("action")
+    if action == "config":
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
+        print(config(**args))
+        return 0
+    service = Service(args.pop("root", None), args.pop("ibcmd", None), args.pop("cf", None))
+    if action == "serve":
+        from .server import create_server
+
+        create_server(service).run(transport="stdio")
+        return 0
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    try:
+        if args.get("project") == "-":
+            args["project"] = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
+            if not isinstance(args["project"], dict):
+                raise ValueError("Ожидается JSON-объект проекта")
+        if action in ("example", "init") and args["title"] is None:
+            args["title"] = "Расчёт услуг" if args["name"] == "РасчетУслуг" else args["name"]
+        if action == "example":
+            result = example(**args)
+        elif action == "schema":
+            result = Project.model_json_schema()
+        else:
+            result = getattr(service, action)(**args)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0 if result.get("ready", True) else 1
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 1
