@@ -1,4 +1,4 @@
-"""Сборка и контрольная выгрузка EPF в одноразовой базе 1С."""
+"""Сборка и контрольная выгрузка EPF и ERF в одноразовой базе 1С."""
 
 import hashlib
 import os
@@ -9,8 +9,10 @@ from zipfile import BadZipFile, ZipFile
 from bsl_trans_form.native import resolve_ibcmd
 from bsl_trans_form.xmlio import parse, read_form
 from mxlbuilder import read_bytes
+from skd_builder import Schema
 
 from .render import form_info, template_info
+from .skd import schema_info
 
 
 def run(exe, work, *args):
@@ -46,9 +48,13 @@ def archive_info(archive, sources=None):
     roots = [n for n in archive.namelist() if "/" not in n and n.endswith(".xml")]
     if len(roots) != 1:
         raise ValueError("Не найден однозначный корневой XML внешней обработки")
-    obj = parse(archive.read(roots[0])).find("ExternalDataProcessor")
+    xml = parse(archive.read(roots[0]))
+    obj = xml.find("ExternalDataProcessor")
+    report = xml.find("ExternalReport")
     if obj is None:
-        raise ValueError("Файл не является внешней обработкой")
+        obj = report
+    if obj is None:
+        raise ValueError("Ожидается внешняя обработка или отчёт")
     name = obj.findtext("Properties/Name")
     default = obj.findtext("Properties/DefaultForm") or ""
     result = {
@@ -58,6 +64,10 @@ def archive_info(archive, sources=None):
         "templates": {},
         "modules": [],
     }
+    if report is not None:
+        result["main_schema"] = (obj.findtext("Properties/MainDataCompositionSchema") or "").rsplit(
+            ".", 1
+        )[-1]
     paths = set(archive.namelist())
     for path in sorted(paths):
         if path.endswith(".bsl"):
@@ -74,6 +84,10 @@ def archive_info(archive, sources=None):
         if kind == "SpreadsheetDocument":
             result["templates"][template.text] = template_info(
                 read_bytes(archive.read(key + "/Ext/Template.xml"))
+            )
+        elif kind == "DataCompositionSchema":
+            result["templates"][template.text] = schema_info(
+                Schema(archive.read(key + "/Ext/Template.xml"))
             )
         else:
             result["templates"][template.text] = {"type": kind}
@@ -119,7 +133,7 @@ class Platform:
         if source_xml:
             run(exe, work, "config", "import", data, f"--out={epf}", str(source_xml))
             if not epf.is_file() or epf.stat().st_size == 0:
-                raise ValueError("ibcmd не создал EPF")
+                raise ValueError(f"ibcmd не создал {epf.name}")
         dump = work / "dump.zip"
         run(
             exe,
@@ -138,6 +152,8 @@ class Platform:
         except (BadZipFile, KeyError) as exc:
             raise ValueError(f"Ошибка контрольной выгрузки: {exc}") from exc
         if expected:
+            if result.get("main_schema") != expected.get("main_schema"):
+                raise ValueError("После сборки изменилась основная схема отчёта")
             for field in ("name", "default_form", "forms", "templates"):
                 if result[field] != expected[field]:
                     raise ValueError(

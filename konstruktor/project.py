@@ -2,7 +2,7 @@
 
 import json
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -64,6 +64,8 @@ class Form(Named):
 
 
 class Template(Named):
+    skd: dict | str | None = None
+    skd_source: str | None = None
     source: str | None = None
     document: dict | None = None
     sheet: str | None = None
@@ -71,7 +73,8 @@ class Template(Named):
 
     @model_validator(mode="after")
     def variants(self):
-        variants(self.source, self.document, "source или document")
+        if sum(v is not None for v in (self.source, self.document, self.skd, self.skd_source)) != 1:
+            raise ValueError("Выберите одно поле source, document, skd или skd_source")
         if (self.sheet or self.area) and Path(self.source or "").suffix.lower() not in (
             ".xlsx",
             ".xlsm",
@@ -79,9 +82,15 @@ class Template(Named):
             raise ValueError("sheet и area применимы только к Excel")
         return self
 
+    @property
+    def is_skd(self):
+        return self.skd is not None or self.skd_source is not None
+
 
 class Project(Named):
-    forms: list[Form] = Field(min_length=1)
+    kind: Literal["epf", "erf"] = "epf"
+    main_schema: Name | None = None
+    forms: list[Form] = Field(default_factory=list)
     default_form: Name | None = None
     templates: list[Template] = Field(default_factory=list)
     object_module: str | None = None
@@ -103,6 +112,17 @@ class Project(Named):
                 seen.add(item.name.casefold())
         if self.default_form and self.default_form not in [f.name for f in self.forms]:
             raise ValueError(f"Не найдена основная форма {self.default_form}")
+        if self.kind == "epf":
+            if not self.forms:
+                raise ValueError("Для обработки требуется управляемая форма")
+            if self.main_schema:
+                raise ValueError("main_schema применяется только к отчётам")
+        else:
+            names = [t.name for t in self.templates if t.is_skd]
+            if not self.main_schema and len(names) == 1:
+                self.main_schema = names[0]
+            if self.main_schema not in names:
+                raise ValueError("Для отчёта укажите основной макет СКД main_schema")
         return self
 
 

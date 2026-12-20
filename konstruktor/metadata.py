@@ -12,6 +12,7 @@ NS = {
     "xsi": "http://www.w3.org/2001/XMLSchema-instance",
 }
 CLASS_ID = "c3831ec8-d8d5-4f93-8a22-f9bfae07327f"
+REPORT_ID = "e41aff26-25cf-4bb6-b6c1-3f478a75f374"
 
 
 def child(parent, tag, text=None, **attrs):
@@ -30,21 +31,24 @@ def encoded(text):
 def descriptor(spec, kind="ExternalDataProcessor", part=None):
     """UUID остаются прежними при изменении кода, синонимов и порядка объектов."""
     name = part.name if part else spec.name
-    namespace = uuid5(NAMESPACE_URL, "1conf-konstruktor/" + spec.name.casefold())
+    report = getattr(spec, "kind", "epf") == "erf"
+    if report and not part:
+        kind = "ExternalReport"
+    namespace = uuid5(
+        NAMESPACE_URL, "1conf-konstruktor/" + ("erf/" if report else "") + spec.name.casefold()
+    )
 
     def uid(key):
         return str(uuid5(namespace, key.casefold()))
 
     xml = ET.Element("MetaDataObject", nsmap=NS, version="2.19")
     obj = child(xml, kind, uuid=uid(kind + "/" + name))
-    if kind == "ExternalDataProcessor":
+    if kind in ("ExternalDataProcessor", "ExternalReport"):
         info = child(obj, "InternalInfo")
         ref = child(info, "xr:ContainedObject")
-        child(ref, "xr:ClassId", CLASS_ID)
+        child(ref, "xr:ClassId", REPORT_ID if report else CLASS_ID)
         child(ref, "xr:ObjectId", uid("object"))
-        gen = child(
-            info, "xr:GeneratedType", name=f"ExternalDataProcessorObject.{name}", category="Object"
-        )
+        gen = child(info, "xr:GeneratedType", name=f"{kind}Object.{name}", category="Object")
         child(gen, "xr:TypeId", uid("type"))
         child(gen, "xr:ValueId", uid("value"))
     props = child(obj, "Properties")
@@ -60,11 +64,25 @@ def descriptor(spec, kind="ExternalDataProcessor", part=None):
         purpose.set(ET.QName(NS["xsi"], "type"), "app:ApplicationUsePurpose")
         child(props, "ExtendedPresentation")
     elif kind == "Template":
-        child(props, "TemplateType", "SpreadsheetDocument")
+        child(
+            props,
+            "TemplateType",
+            "DataCompositionSchema" if getattr(part, "is_skd", False) else "SpreadsheetDocument",
+        )
     else:
-        default = spec.default_form or spec.forms[0].name
-        child(props, "DefaultForm", f"ExternalDataProcessor.{name}.Form.{default}")
+        default = spec.default_form or (spec.forms[0].name if spec.forms else "")
+        child(props, "DefaultForm", f"{kind}.{name}.Form.{default}" if default else None)
         child(props, "AuxiliaryForm")
+        if report:
+            child(props, "MainDataCompositionSchema", f"{kind}.{name}.Template.{spec.main_schema}")
+            for key in (
+                "DefaultSettingsForm",
+                "AuxiliarySettingsForm",
+                "DefaultVariantForm",
+                "VariantsStorage",
+                "SettingsStorage",
+            ):
+                child(props, key)
         parts = child(obj, "ChildObjects")
         for form in spec.forms:
             child(parts, "Form", form.name)

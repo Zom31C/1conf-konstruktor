@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "1conf-konstruktor"
 version = "0.1.0"
-description = "Сборка внешних обработок 1С из BSL и макетов через CLI и MCP stdio"
+description = "Сборка внешних обработок и отчётов 1С из BSL и макетов через CLI и MCP stdio"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -14,6 +14,7 @@ requires-python = ">=3.10"
 dependencies = [
   "bsl-trans-form>=0.2,<0.3",
   "mxlbuilder>=0.2,<0.3",
+  "skd-1c-builder>=1,<2",
   "lxml>=4.9",
   "mcp>=1.12,<2",
   "pydantic>=2.7,<3"

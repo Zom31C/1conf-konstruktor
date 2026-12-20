@@ -1,7 +1,8 @@
 param(
     [string]$Forms = (Join-Path $PSScriptRoot '../bsl-trans-form'),
     [string]$Layouts = (Join-Path $PSScriptRoot '../mxl-1c-builder'),
-    [string]$Python = '3.11'
+    [string]$Python = '3.11',
+    [string]$Skd = (Join-Path $PSScriptRoot '../skd-1c-builder')
 )
 $ErrorActionPreference = 'Stop'
 function Resolve-KonstruktorDependency([string]$SourcePath, [string]$Wheel, [bool]$Explicit) {
@@ -16,6 +17,7 @@ function Resolve-KonstruktorDependency([string]$SourcePath, [string]$Wheel, [boo
 }
 $formsPath = Resolve-KonstruktorDependency $Forms 'bsl_trans_form-0.2.0-py3-none-any.whl' ($PSBoundParameters.ContainsKey('Forms'))
 $layoutsPath = Resolve-KonstruktorDependency $Layouts 'mxlbuilder-0.2.0-py3-none-any.whl' ($PSBoundParameters.ContainsKey('Layouts'))
+$skdPath = Resolve-KonstruktorDependency $Skd 'skd_1c_builder-1.0.0-py3-none-any.whl' ($PSBoundParameters.ContainsKey('Skd'))
 Push-Location -LiteralPath $PSScriptRoot
 try {
     if (-not (Test-Path -LiteralPath '.venv/Scripts/python.exe')) {
@@ -25,13 +27,13 @@ try {
         uv venv --cache-dir .cache/uv --python $Python .venv
         if ($LASTEXITCODE) {throw 'uv venv failed'}
     }
-    uv pip install --cache-dir .cache/uv --python .venv/Scripts/python.exe $formsPath $layoutsPath -e .
+    uv pip install --cache-dir .cache/uv --python .venv/Scripts/python.exe $formsPath $layoutsPath $skdPath -e .
     if ($LASTEXITCODE) {throw 'uv pip install failed'}
     if (-not (Test-Path -LiteralPath 'work')) {
         New-Item -ItemType Directory -Path 'work' | Out-Null
     }
     & ./.venv/Scripts/python.exe -I -X utf8 -m konstruktor doctor
-    if ($LASTEXITCODE) {Write-Warning 'Check ibcmd before building an EPF.'}
+    if ($LASTEXITCODE) {Write-Warning 'Check ibcmd before building an EPF or ERF.'}
 } finally {
     Pop-Location
 }

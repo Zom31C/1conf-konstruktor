@@ -43,7 +43,8 @@ class Service:
         report = {
             "root": str(self.root or Path.cwd()),
             "packages": {
-                package: version(package) for package in ("bsl-trans-form", "mxlbuilder", "mcp")
+                package: version(package)
+                for package in ("bsl-trans-form", "mxlbuilder", "mcp", "skd-1c-builder")
             },
         }
         try:
@@ -79,9 +80,10 @@ class Service:
 
     def build(self, project, output="", force=False):
         spec, base = load_project(project, self.root)
-        dest = self.path(output or str(base / "out" / f"{spec.name}.epf"))
-        if dest.suffix.lower() != ".epf":
-            raise ValueError("Выходной файл должен иметь расширение .epf")
+        suffix = "." + spec.kind
+        dest = self.path(output or str(base / "out" / (spec.name + suffix)))
+        if dest.suffix.lower() != suffix:
+            raise ValueError(f"Выходной файл должен иметь расширение {suffix}")
         if dest.exists() and not force:
             raise FileExistsError(f"Файл уже существует: {dest}. Для замены укажите force")
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -89,15 +91,15 @@ class Service:
             work = Path(temp)
             xml = work / "xml"
             expected = render(spec, base, xml)
-            binary = work / "result.epf"
+            binary = work / ("result" + suffix)
             result = self.platform.execute(work, binary, xml / f"{spec.name}.xml", expected)
             publish(binary, dest, force)
-        return {**result, "epf": str(dest)}
+        return {**result, spec.kind: str(dest)}
 
     def inspect(self, path):
         epf = self.path(path)
-        if not epf.is_file() or epf.suffix.lower() != ".epf":
-            raise ValueError(f"Укажите существующий файл .epf: {epf}")
+        if not epf.is_file() or epf.suffix.lower() not in (".epf", ".erf"):
+            raise ValueError(f"Укажите существующий файл .epf или .erf: {epf}")
         with TemporaryDirectory(prefix="epf_") as temp:
             result = self.platform.execute(Path(temp), epf)
-        return {**result, "epf": str(epf)}
+        return {**result, epf.suffix[1:].lower(): str(epf)}

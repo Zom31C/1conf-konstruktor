@@ -12,7 +12,7 @@ from .service import Service
 
 def parser():
     cli = argparse.ArgumentParser(
-        prog="1conf-konstruktor", description="Конструктор внешних обработок 1С"
+        prog="1conf-konstruktor", description="Конструктор внешних обработок и отчётов 1С"
     )
     commands = cli.add_subparsers(dest="action", required=True)
 
@@ -38,15 +38,15 @@ def parser():
         cmd.add_argument("--title", default=None)
     check = commands.add_parser("check", help="проверить проект локально без 1С")
     sources = commands.add_parser("sources", help="записать комплект XML для Конфигуратора")
-    build = platform_command("build", "собрать EPF и проверить обратной выгрузкой")
+    build = platform_command("build", "собрать EPF или ERF и проверить обратной выгрузкой")
     for cmd in (check, sources, build):
         cmd.add_argument("project", help="папка проекта, JSON-файл или - для JSON из stdin")
     sources.add_argument("folder", help="новый каталог XML")
-    build.add_argument("-o", "--output", default="", help="по умолчанию out/<Имя>.epf в проекте")
+    build.add_argument("-o", "--output", default="", help="по умолчанию out/<Имя>.epf или .erf")
     build.add_argument(
-        "--force", action="store_true", help="заменить существующий EPF после проверки"
+        "--force", action="store_true", help="заменить существующий файл после проверки"
     )
-    platform_command("inspect", "показать состав готовой обработки").add_argument("path")
+    platform_command("inspect", "показать состав готовой обработки или отчёта").add_argument("path")
     serve = platform_command("serve", "запустить сервер MCP stdio")
     serve.add_argument("--root", type=Path, default=Path.cwd(), help="рабочая папка MCP")
     return cli

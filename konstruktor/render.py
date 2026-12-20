@@ -13,6 +13,7 @@ from mxlbuilder.validation import validate
 
 from .metadata import descriptor, encoded
 from .project import Project, inside, load_json
+from .skd import materialize, schema_info
 
 
 def bsl(base, text, file):
@@ -24,7 +25,7 @@ def bsl(base, text, file):
     return path.read_text(encoding="utf-8-sig")
 
 
-def add_main(root, name):
+def add_main(root, name, report=False):
     """Дополняем простые макеты из bsl-trans-form основным реквизитом обработки."""
     attrs = root.find("Attributes")
     if attrs is None:
@@ -33,13 +34,14 @@ def add_main(root, name):
             (i for i, n in enumerate(root) if n.tag in ("Parameters", "Commands")), len(root)
         )
         root.insert(index, attrs)
-    expected = f"cfg:ExternalDataProcessorObject.{name}"
+    kind = "ExternalReportObject" if report else "ExternalDataProcessorObject"
+    expected = f"cfg:{kind}.{name}"
     main = [a for a in attrs if a.findtext("MainAttribute") == "true"]
     if main:
         if len(main) != 1 or expected not in [
             t.text for t in main[0].findall("Type/*") if t.tag == "v8:Type"
         ]:
-            raise ValueError(f"Основной реквизит должен иметь тип ВнешняяОбработкаОбъект.{name}")
+            raise ValueError(f"Основной реквизит должен иметь тип {expected}")
         return
     if any(a.get("name", "").casefold() == "объект" for a in attrs):
         raise ValueError("Укажите Объект.ОсновнойРеквизит = Истина в описании реквизита")
@@ -132,7 +134,7 @@ def render(spec: Project, base: Path, folder: Path):
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{spec.name}.xml").write_bytes(descriptor(spec))
     obj = folder / spec.name
-    default = spec.default_form or spec.forms[0].name
+    default = spec.default_form or (spec.forms[0].name if spec.forms else "")
     result = {
         "name": spec.name,
         "default_form": default,
@@ -140,6 +142,8 @@ def render(spec: Project, base: Path, folder: Path):
         "templates": {},
         "warnings": [],
     }
+    if spec.kind == "erf":
+        result["main_schema"] = spec.main_schema
     code = bsl(base, spec.object_module, spec.object_module_file)
     if code.strip():
         available = {t.name.casefold() for t in spec.templates}
@@ -159,7 +163,7 @@ def render(spec: Project, base: Path, folder: Path):
             (obj / "Forms" / f"{form.name}.xml").write_bytes(descriptor(spec, "Form", form))
             root = read_form(bsl_to_xml(bsl(base, form.layout, form.layout_file)))
             if form.name == default:
-                add_main(root, spec.name)
+                add_main(root, spec.name, spec.kind == "erf")
             xml = serialize(root)
             compare_xml(xml, bsl_to_xml(xml_to_bsl(xml)))
             module = bsl(base, form.module, form.module_file)
@@ -179,6 +183,15 @@ def render(spec: Project, base: Path, folder: Path):
             (obj / "Templates" / f"{template.name}.xml").write_bytes(
                 descriptor(spec, "Template", template)
             )
+            if template.is_skd:
+                schema = materialize(base, template)
+                if template.name == spec.main_schema and not schema.inspect()["counts"]["datasets"]:
+                    raise ValueError("В основной схеме нет наборов данных")
+                if schema.check():
+                    result["warnings"].extend(f"{template.name}: {msg}" for msg in schema.check())
+                (target / "Template.xml").write_bytes(schema.to_bytes())
+                result["templates"][template.name] = schema_info(schema)
+                continue
             doc = layout_document(base, template, target / "Template.xml")
             report = validate(doc)
             if not report["valid"]:
