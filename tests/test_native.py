@@ -9,9 +9,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from bsl_trans_form.xmlio import read_form
+
 from konstruktor import native
 from konstruktor.clients import config
 from konstruktor.container import pack, unpack
+from konstruktor.layout import bsl_to_xml
 from konstruktor.project import example
 from konstruktor.service import Service
 
@@ -110,6 +113,51 @@ class NativeTests(unittest.TestCase):
             exported = Service(self.root, backend="ibcmd").inspect(built["epf"])
             for key in ("forms", "templates", "default_form", "modules"):
                 self.assertEqual(exported[key], built[key])
+
+    def test_table_selection_and_footer(self):
+        layout = TABLE.replace(
+            'Т.ПутьКДанным = "Строки";',
+            """Т.ПутьКДанным = "Строки";
+    Т.РежимВыбора = Истина;
+    Т.МножественныйВыбор = Истина;
+    Т.ВысотаШапки = 3;
+    Т.ГоризонтальныеЛинии = Ложь;
+    Т.РазрешитьПеретаскивание = Истина;
+    Т.ОтображатьКорень = Ложь;
+    Т.РежимВыделенияСтроки = "Row";
+    Т.Подвал = Истина;
+    Г.Свернута = Истина;""",
+        ).replace(
+            'Э.ПутьКДанным = "Строки.Цена";',
+            """Э.ПутьКДанным = "Строки.Цена";
+    Э.ТекстПодвала = "Итого";
+    Э.ЦветТекста = "#004488";
+    Э.ЦветФонаЗаголовка = "#E8F0FF";
+    Э.ОтображатьВПодвале = Истина;""",
+        )
+        self.spec["forms"] = [dict(TABLE_FORM, layout=layout)]
+        built = self.api.build(self.spec)
+        code = self.api.form_to_bsl(built["epf"])["bsl"]
+        root = read_form(bsl_to_xml(code))
+        table = next(root.iter("Table"))
+        for key, value in {
+            "ChoiceMode": "true",
+            "MultipleChoice": "true",
+            "HeaderHeight": "3",
+            "HorizontalLines": "false",
+            "EnableDrag": "true",
+            "ShowRoot": "false",
+            "Footer": "true",
+        }.items():
+            self.assertEqual(table.findtext(key), value, key)
+        self.assertEqual(next(root.iter("UsualGroup")).findtext("Collapsed"), "true")
+        field = next(table.iter("InputField"))
+        self.assertEqual(field.findtext("TextColor"), "#004488")
+        self.assertEqual(field.findtext("TitleBackColor"), "#E8F0FF")
+        self.assertEqual(table.findtext("RowSelectionMode"), "Row")
+        self.assertIn("Итого", code)
+        self.spec["forms"][0]["layout"] = code
+        self.assertEqual(self.api.build(self.spec, "повтор.epf")["sha256"], built["sha256"])
 
     def test_unknown_type_and_invalid_file(self):
         self.spec["forms"] = [

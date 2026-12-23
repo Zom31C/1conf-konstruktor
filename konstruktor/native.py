@@ -14,6 +14,7 @@ from .metadata import CLASS_ID, REPORT_ID
 from .render import template_info
 from .schema_binary import read_schema, write_schema
 from .skd import schema_info
+from .versions import NATIVE_XML_VERSION
 
 ZERO = Atom(str(UUID(int=0)))
 TEMPLATES = Atom("3daea016-69b7-4ed4-9453-127911372fe6")
@@ -51,6 +52,32 @@ def versions(files, namespace):
     return encode(versions)
 
 
+def compile_form(path, info):
+    module = path / "Ext/Form/Module.bsl"
+    code = module.read_bytes().decode("utf-8-sig") if module.is_file() else ""
+    try:
+        return write_form(
+            (path / "Ext/Form.xml").read_bytes(),
+            code,
+            "cfg:" + info[1].get("name"),
+            info[1][0].text,
+        )
+    except ValueError as exc:
+        raise ValueError(f"Форма {path.name}: {exc}") from exc
+
+
+def check_forms(source):
+    """Проверка тем же кодом, который пишет форму в EPF и ERF."""
+    obj = parse_xml(source.read_bytes())[0]
+    issues = []
+    for part in obj.findall("ChildObjects/Form"):
+        try:
+            compile_form(source.with_suffix("") / "Forms" / part.text, obj.find("InternalInfo"))
+        except ValueError as exc:
+            issues.append(str(exc))
+    return issues
+
+
 def assemble(source):
     obj = parse_xml(source.read_bytes())[0]
     folder = source.with_suffix("")
@@ -76,17 +103,7 @@ def assemble(source):
             files[str(uid)] = encode(
                 [1, [1, [0, [13, meta, 0, 1, [1, ["#", APPLICATION, 1]]], [0]]], 0]
             )
-            module = path / "Ext/Form/Module.bsl"
-            code = module.read_bytes().decode("utf-8-sig") if module.is_file() else ""
-            try:
-                content = write_form(
-                    (path / "Ext/Form.xml").read_bytes(),
-                    code,
-                    "cfg:" + info[1].get("name"),
-                    str(type_id),
-                )
-            except ValueError as exc:
-                raise ValueError(f"Форма {key}: {exc}") from exc
+            content = compile_form(path, info)
         else:
             templates[key] = uid
             skd = item.findtext("Properties/TemplateType") == "DataCompositionSchema"
@@ -144,7 +161,8 @@ def decode(data):
     return parsed[0]
 
 
-def describe(files, suffix):
+def catalog(files, suffix=None):
+    """Читаем оглавление отдельно от содержимого форм, модулей и макетов."""
     if decode(files["version"]) != VERSION:
         raise ValueError(
             "Автономное чтение поддерживает формат 8.3.26. Для других версий используйте ibcmd"
@@ -163,13 +181,38 @@ def describe(files, suffix):
     root = index[1]
     meta = decode(files[str(root)])
     class_id, body = meta[3]
-    report = suffix.lower() == ".erf"
+    report = class_id == Atom(REPORT_ID) if suffix is None else suffix.lower() == ".erf"
     if meta[1] != [root] or class_id != Atom(REPORT_ID if report else CLASS_ID):
         raise ValueError("Тип метаданных не совпадает с расширением файла")
     props = body[1]
     obj = props[3][1]
     if not isinstance(obj[2], str) or not obj[2] or body[2] != len(body) - 3:
         raise ValueError("Повреждено описание объекта")
+    groups = {}
+    for group in body[3:]:
+        if group[1] != len(group) - 2:
+            raise ValueError("Неверное количество дочерних объектов")
+        groups[group[0]] = group[2:]
+    forms = {}
+    for uid in groups[ERF_FORMS if report else EPF_FORMS]:
+        desc = decode(files[str(uid)])[1][1][1][1]
+        name = desc[2]
+        if not isinstance(name, str) or not name or desc[1][2] != uid or name in forms:
+            raise ValueError("Неверный идентификатор или повтор имени формы")
+        forms[name] = uid
+    templates = {}
+    for uid in groups[TEMPLATES]:
+        desc = decode(files[str(uid)])[1]
+        name = desc[2][2]
+        if not isinstance(name, str) or not name or desc[2][1][2] != uid or name in templates:
+            raise ValueError("Неверный идентификатор или повтор имени макета")
+        templates[name] = (uid, desc[1])
+    return report, props, forms, templates
+
+
+def describe(files, suffix):
+    report, props, forms, templates = catalog(files, suffix)
+    obj = props[3][1]
     modules = {}
     module = str(obj[1][2]) + ".0"
     if module in files:
@@ -177,40 +220,28 @@ def describe(files, suffix):
         if decode(nested["info"]) != [3, 1, 0, "", 0]:
             raise ValueError("Неподдерживаемый модуль объекта")
         modules["Ext/ObjectModule.bsl"] = nested["text"].decode("utf-8-sig")
-    result = {"name": obj[2], "forms": {}, "templates": {}}
-    groups = {}
-    for group in body[3:]:
-        if group[1] != len(group) - 2:
-            raise ValueError("Неверное количество дочерних объектов")
-        groups[group[0]] = group[2:]
-    forms = {ZERO: ""}
-    for uid in groups[ERF_FORMS if report else EPF_FORMS]:
-        desc = decode(files[str(uid)])[1][1][1][1]
-        name = desc[2]
-        if not isinstance(name, str) or not name or desc[1][2] != uid or name in result["forms"]:
-            raise ValueError("Неверный идентификатор или повтор имени формы")
-        forms[uid] = name
+    result = {
+        "name": obj[2],
+        "forms": {},
+        "templates": {},
+        "native_format": "8.3.26",
+        "native_xml_version": NATIVE_XML_VERSION,
+    }
+    names = {ZERO: ""}
+    for name, uid in forms.items():
+        names[uid] = name
         form = decode(files[str(uid) + ".0"])
         result["forms"][name] = inspect_form(form)
         if form[2]:
             modules[f"Forms/{name}/Ext/Form/Module.bsl"] = form[2]
-    result["default_form"] = forms[props[4]]
+    result["default_form"] = names[props[4]]
     schemas = {}
-    for uid in groups[TEMPLATES]:
-        desc = decode(files[str(uid)])[1]
-        name = desc[2][2]
-        if (
-            not isinstance(name, str)
-            or not name
-            or desc[2][1][2] != uid
-            or name in result["templates"]
-        ):
-            raise ValueError("Неверный идентификатор или повтор имени макета")
+    for name, (uid, kind) in templates.items():
         data = files[str(uid) + ".0"]
-        if desc[1] == 6:
+        if kind == 6:
             schemas[uid] = name
             result["templates"][name] = schema_info(read_schema(data))
-        elif desc[1] == 0:
+        elif kind == 0:
             result["templates"][name] = template_info(read_bytes(data))
         else:
             raise ValueError(f"Неподдерживаемый тип макета {name}")

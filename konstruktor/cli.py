@@ -32,6 +32,13 @@ def parser():
             help="сокращение для --backend native",
         )
 
+    def xml_target(cmd):
+        cmd.add_argument(
+            "--xml-version",
+            default="auto",
+            help="версия XML, например 2.20. По умолчанию определяется автоматически",
+        )
+
     def platform_command(name, help):
         cmd = commands.add_parser(name, help=help)
         mode(cmd)
@@ -40,6 +47,33 @@ def parser():
         return cmd
 
     platform_command("doctor", "проверить окружение и наличие 1С")
+    for action, description in (
+        ("form_to_bsl", "извлечь управляемую форму в BSL"),
+        ("template_read", "извлечь макет в JSON, BSL, XML или MXL"),
+        ("mxl_to_json", "извлечь табличный макет в JSON"),
+    ):
+        cmd = platform_command(action, description)
+        cmd.add_argument(
+            "source",
+            help="EPF, ERF, XML, макет, проект, каталог выгрузки или - для XML/JSON из stdin",
+        )
+        cmd.add_argument(
+            "--name",
+            "--form" if action == "form_to_bsl" else "--template",
+            default="",
+            help="имя элемента, по умолчанию основной",
+        )
+        cmd.add_argument(
+            "-o", "--output", default="", help="сохранить в новый файл вместо вывода содержимого"
+        )
+        if action == "form_to_bsl":
+            xml_target(cmd)
+        else:
+            cmd.add_argument(
+                "--mode",
+                default="compact" if action == "mxl_to_json" else "",
+                help="MXL: compact, full, semantic. СКД: full, brief, custom",
+            )
     client = commands.add_parser("config", help="показать настройки MCP для клиента")
     client.add_argument("client", choices=("codex", "claude", "opencode", "opencode-v1", "json"))
     client.add_argument("--root", type=Path, default=Path.cwd())
@@ -55,9 +89,11 @@ def parser():
         cmd.add_argument("--name", default="РасчетУслуг")
         cmd.add_argument("--title", default=None)
     check = commands.add_parser("check", help="проверить проект локально без 1С")
+    mode(check)
     sources = commands.add_parser("sources", help="записать комплект XML для Конфигуратора")
     build = platform_command("build", "собрать EPF или ERF и проверить чтением результата")
     for cmd in (check, sources, build):
+        xml_target(cmd)
         cmd.add_argument("project", help="папка проекта, JSON-файл или - для JSON из stdin")
     sources.add_argument("folder", help="новый каталог XML")
     build.add_argument("-o", "--output", default="", help="по умолчанию out/<Имя>.epf или .erf")
@@ -93,6 +129,10 @@ def main():
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     try:
+        if args.get("source") == "-":
+            args["source"] = sys.stdin.buffer.read().decode("utf-8-sig")
+            if not args["source"].lstrip().startswith(("<", "{")):
+                raise ValueError("Из stdin ожидается XML или JSON")
         if args.get("project") == "-":
             args["project"] = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
             if not isinstance(args["project"], dict):

@@ -4,6 +4,8 @@ from uuid import NAMESPACE_URL, uuid5
 
 from lxml import etree as ET
 
+from .versions import resolve_version
+
 NS = {
     None: "http://v8.1c.ru/8.3/MDClasses",
     "xr": "http://v8.1c.ru/8.3/xcf/readable",
@@ -41,7 +43,7 @@ def descriptor(spec, kind="ExternalDataProcessor", part=None):
     def uid(key):
         return str(uuid5(namespace, key.casefold()))
 
-    xml = ET.Element("MetaDataObject", nsmap=NS, version="2.19")
+    xml = ET.Element("MetaDataObject", nsmap=NS, version=resolve_version((), spec.xml_version))
     obj = child(xml, kind, uuid=uid(kind + "/" + name))
     if kind in ("ExternalDataProcessor", "ExternalReport"):
         info = child(obj, "InternalInfo")

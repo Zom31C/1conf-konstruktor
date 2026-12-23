@@ -4,16 +4,20 @@ import re
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from bsl_trans_form import bsl_to_xml, xml_to_bsl
+from bsl_trans_form.syntax import Parser
 from bsl_trans_form.verify import compare_xml
+from bsl_trans_form.xmlio import VERSION as LAYOUT_DEFAULT
 from bsl_trans_form.xmlio import read_form, serialize
 from mxlbuilder import document_from_dict, read_bytes, write_document
 from mxlbuilder.convert import convert
 from mxlbuilder.validation import validate
 
+from . import choices
+from .layout import bsl_to_xml, xml_to_bsl
 from .metadata import descriptor, encoded
 from .project import Project, inside, load_json
 from .skd import materialize, schema_info
+from .versions import resolve_version, version_warning
 
 
 def bsl(base, text, file):
@@ -52,15 +56,30 @@ def add_main(root, name, report=False):
 
 
 def form_info(root):
-    return {
+    info = {
         "attributes": [node.get("name") for node in root.findall("Attributes/Attribute")],
         "commands": {
             node.get("name"): node.findtext("Action") for node in root.findall("Commands/Command")
         },
         "events": sorted((node.text or "") for node in root.iter("Event")),
-        "fields": sorted(node.text for node in root.iter("DataPath") if node.text),
+        "fields": sorted(
+            node.text
+            for key in ("DataPath", "FooterDataPath")
+            for node in root.iter(key)
+            if node.text
+        ),
         "buttons": sorted(node.text for node in root.iter("CommandName") if node.text),
     }
+
+    for node in root.iter():
+        if node.tag in choices.TAGS:
+            choices.describe(
+                info,
+                node.get("name"),
+                node.findtext("ListChoiceMode") == "true",
+                len(node.findall("ChoiceList/*")),
+            )
+    return info
 
 
 def check_links(root, info, module):
@@ -130,7 +149,40 @@ def layout_document(base, template, target):
     return read_bytes(target.read_bytes())
 
 
+def project_forms(spec, base, only=None):
+    """Сначала читаем заголовки всех форм, затем пишем согласованный комплект."""
+    forms = {}
+    versions = set()
+    for form in spec.forms:
+        if only is not None and form.name != only:
+            # При извлечении элемента остальные формы могут быть незавершёнными.
+            # Достаточно версии из заголовка без компиляции их разметки.
+            if spec.xml_version == "auto":
+                try:
+                    code = bsl(base, form.layout, form.layout_file)
+                    if "@data" in code:
+                        _, (_, meta) = Parser(code).header()
+                        versions.add(meta.get("header", {}).get("version"))
+                except (OSError, ValueError, TypeError, AttributeError, IndexError, KeyError):
+                    continue
+            continue
+        try:
+            forms[form.name] = read_form(bsl_to_xml(bsl(base, form.layout, form.layout_file)))
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"Форма {form.name}: {exc}") from exc
+    # Для рукописной разметки библиотека подставляет свою версию по умолчанию.
+    # Выгруженные отличия остаются в @data.header и задают версию всему проекту.
+    versions.update(root.get("version") for root in forms.values())
+    versions.difference_update((None, LAYOUT_DEFAULT))
+    target = resolve_version(versions, spec.xml_version)
+    for root in forms.values():
+        root.set("version", target)
+    return forms, target, version_warning(versions, target)
+
+
 def render(spec: Project, base: Path, folder: Path):
+    forms, target_version, warning = project_forms(spec, base)
+    spec = spec.model_copy(update={"xml_version": target_version})
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{spec.name}.xml").write_bytes(descriptor(spec))
     obj = folder / spec.name
@@ -140,7 +192,8 @@ def render(spec: Project, base: Path, folder: Path):
         "default_form": default,
         "forms": {},
         "templates": {},
-        "warnings": [],
+        "xml_version": target_version,
+        "warnings": [warning] if warning else [],
     }
     if spec.kind == "erf":
         result["main_schema"] = spec.main_schema
@@ -161,7 +214,7 @@ def render(spec: Project, base: Path, folder: Path):
             target = obj / "Forms" / form.name / "Ext"
             target.mkdir(parents=True)
             (obj / "Forms" / f"{form.name}.xml").write_bytes(descriptor(spec, "Form", form))
-            root = read_form(bsl_to_xml(bsl(base, form.layout, form.layout_file)))
+            root = forms[form.name]
             if form.name == default:
                 add_main(root, spec.name, spec.kind == "erf")
             xml = serialize(root)

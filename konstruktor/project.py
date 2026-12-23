@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .metadata import encoded
+from .versions import XmlVersion
 
 Name = Annotated[str, Field(pattern=r"^[a-zA-Zа-яА-ЯёЁ_][a-zA-Zа-яА-ЯёЁ0-9_]*$", max_length=80)]
 
@@ -89,6 +90,10 @@ class Template(Named):
 
 class Project(Named):
     kind: Literal["epf", "erf"] = "epf"
+    xml_version: XmlVersion = Field(
+        default="auto",
+        description='Версия выгрузки XML, например "2.20". По умолчанию берётся из извлечённых форм.',
+    )
     main_schema: Name | None = None
     forms: list[Form] = Field(default_factory=list)
     default_form: Name | None = None

@@ -8,6 +8,7 @@ from skd_builder.mcp import register
 
 from .project import Project, example, load_project
 from .service import Service
+from .versions import XmlVersion
 
 Backend = Literal["auto", "native", "ibcmd"]
 
@@ -47,23 +48,48 @@ def create_server(service: Service):
         return service.init(folder, name, title)
 
     @server.tool()
-    def epf_check(project: str | dict) -> dict:
-        """Проверить форму, привязки, обработчики и макеты без запуска платформы."""
-        return service.check(project)
+    def epf_check(
+        project: str | dict, backend: Backend = "auto", xml_version: XmlVersion = "auto"
+    ) -> dict:
+        """Проверить проект без запуска 1С. backend=native требует совместимости форм, иначе ограничения перечислены в native_issues."""
+        return service.check(project, backend, xml_version)
 
     @server.tool()
-    def epf_sources(project: str | dict, folder: str) -> dict:
-        """Создать комплект XML и BSL в новой папке folder без запуска 1С."""
-        return service.sources(project, folder)
+    def epf_sources(project: str | dict, folder: str, xml_version: XmlVersion = "auto") -> dict:
+        """Создать XML и BSL в новой папке без запуска 1С. xml_version берётся из разметки или задаётся строкой, например "2.20"."""
+        return service.sources(project, folder, xml_version)
+
+    @server.tool()
+    def form_to_bsl(
+        source: str | dict, name: str = "", output: str = "", xml_version: XmlVersion = "auto"
+    ) -> dict:
+        """Разметка формы в BSL из EPF, ERF, XML или проекта. Без name берёт основную. output сохраняет .bsl."""
+        return service.form_to_bsl(source, name, output, xml_version)
+
+    @server.tool()
+    def template_read(source: str | dict, name: str = "", output: str = "", mode: str = "") -> dict:
+        """Макет из EPF, ERF, XML, MXL или проекта. Автоматически MXL → JSON, СКД → BSL. output сохраняет .xml/.mxl/.json/.bsl."""
+        return service.template_read(source, name, output, mode)
+
+    @server.tool()
+    def mxl_to_json(
+        source: str | dict, name: str = "", output: str = "", mode: str = "compact"
+    ) -> dict:
+        """Табличный макет из любого источника в JSON. Режимы compact, full, semantic."""
+        return service.mxl_to_json(source, name, output, mode)
 
     @server.tool()
     def epf_build(
-        project: str | dict, output: str = "", force: bool = False, backend: Backend = "auto"
+        project: str | dict,
+        output: str = "",
+        force: bool = False,
+        backend: Backend = "auto",
+        xml_version: XmlVersion = "auto",
     ) -> dict:
         """Собрать и проверить .epf. output относительно --root, по умолчанию out/Имя.epf в проекте.
         Для сборки без 1С задайте backend=native. force=true заменяет файл после успешной проверки.
         """
-        return service.build(project, output, force, backend)
+        return service.build(project, output, force, backend, xml_version)
 
     @server.tool()
     def epf_inspect(path: str, backend: Backend = "auto") -> dict:
@@ -72,13 +98,17 @@ def create_server(service: Service):
 
     @server.tool()
     def erf_build(
-        project: str | dict, output: str = "", force: bool = False, backend: Backend = "auto"
+        project: str | dict,
+        output: str = "",
+        force: bool = False,
+        backend: Backend = "auto",
+        xml_version: XmlVersion = "auto",
     ) -> dict:
         """Собрать внешний отчёт. Пример проекта — {"kind":"erf","name":"Продажи","templates":[{"name":"СКД","skd":{"query":"ВЫБРАТЬ 1 КАК Номер"}}]}."""
         spec, _ = load_project(project, service.root)
         if spec.kind != "erf":
             raise ValueError("Укажите kind=erf")
-        return service.build(project, output, force, backend)
+        return service.build(project, output, force, backend, xml_version)
 
     @server.tool()
     def erf_inspect(path: str, backend: Backend = "auto") -> dict:
@@ -86,4 +116,52 @@ def create_server(service: Service):
         return service.inspect(path, backend)
 
     register(server, service.root or Path.cwd())
+    # Сохраняем сигнатуры инструментов библиотеки и расширяем источники чтения.
+    for tool in ("skd_read", "skd_export_bsl", "skd_preview", "skd_validate", "skd_diff"):
+        server.remove_tool(tool)
+
+    @server.tool()
+    def skd_preview(file: str, template: str = "") -> dict:
+        """Структура вывода и группировки СКД из отчёта, обработки, XML или проекта."""
+        return {"variants": service.schema_from(file, template).preview()}
+
+    @server.tool()
+    def skd_validate(file: str, template: str = "") -> dict:
+        """Проверить СКД из отчёта, обработки, XML или проекта без исполнения запроса."""
+        rows = service.schema_from(file, template).validate()
+        return {"valid": not any(row["level"] == "error" for row in rows), "diagnostics": rows}
+
+    @server.tool()
+    def skd_diff(before: str, after: str, limit: int = 100) -> dict:
+        """Сравнить основные схемы из любых двух источников, включая ERF и XML."""
+        return service.schema_from(before).diff(service.schema_from(after), limit)
+
+    @server.tool()
+    def skd_read(
+        file: str,
+        section: str = "summary",
+        name: str | None = None,
+        dataset: str | None = None,
+        variant: str | None = None,
+        find: str | None = None,
+        limit: int = 25,
+        offset: int = 0,
+        template: str = "",
+    ) -> dict:
+        """СКД из ERF, EPF, XML или проекта. Разделы parameters, settings, fields, query, extras, totals, variants, links."""
+        return service.schema_from(file, template).inspect(
+            section,
+            name=name,
+            dataset=dataset,
+            variant=variant,
+            find=find,
+            limit=min(limit, 100),
+            offset=offset,
+        )
+
+    @server.tool()
+    def skd_export_bsl(file: str, mode: str = "brief", template: str = "") -> str:
+        """СКД из ERF, EPF, XML или проекта в BSL. Режимы brief, custom, full."""
+        return service.schema_from(file, template).export_bsl(mode)
+
     return server
