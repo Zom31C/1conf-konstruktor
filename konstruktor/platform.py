@@ -125,7 +125,7 @@ class Platform:
                 raise
             return versions[max(versions)]
 
-    def execute(self, work, epf, source_xml=None, expected=None):
+    def execute(self, work, epf, source_xml=None):
         exe = self.executable()
         data = f"--data={work / 'data'}"
         options = [f"--load={self.cf}"] if self.cf else []
@@ -151,13 +151,4 @@ class Platform:
                 result = archive_info(archive, source_xml.with_suffix("") if source_xml else None)
         except (BadZipFile, KeyError) as exc:
             raise ValueError(f"Ошибка контрольной выгрузки: {exc}") from exc
-        if expected:
-            if result.get("main_schema") != expected.get("main_schema"):
-                raise ValueError("После сборки изменилась основная схема отчёта")
-            for field in ("name", "default_form", "forms", "templates"):
-                if result[field] != expected[field]:
-                    raise ValueError(
-                        f"После сборки изменилось {field}. Ожидалось {expected[field]}, получено {result[field]}"
-                    )
-            result["warnings"] = expected["warnings"]
-        return {**result, **fingerprint(epf), "ibcmd": str(exe), "verified": True}
+        return {**result, "ibcmd": str(exe)}

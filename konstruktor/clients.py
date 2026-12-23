@@ -5,10 +5,12 @@ import sys
 from pathlib import Path
 
 
-def config(client, root):
+def config(client, root, backend="auto"):
     name = "1conf-konstruktor"
     command = Path(sys.executable).absolute().as_posix()
     args = ["-I", "-X", "utf8", "-m", "konstruktor", "serve", "--root", root.resolve().as_posix()]
+    if backend != "auto":
+        args.extend(["--backend", backend])
     if client == "codex":
         return (
             f"[mcp_servers.{name}]\n"

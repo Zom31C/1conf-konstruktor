@@ -1,12 +1,15 @@
 """MCP stdio. Клиенту доступны только операции над проектами внутри --root."""
 
 from pathlib import Path
+from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
 from skd_builder.mcp import register
 
 from .project import Project, example, load_project
 from .service import Service
+
+Backend = Literal["auto", "native", "ibcmd"]
 
 
 def create_server(service: Service):
@@ -17,14 +20,15 @@ def create_server(service: Service):
             "Для отчёта задайте kind=erf и макет skd или skd_source. Для работы со схемой есть skd_help. "
             "Проверьте проект через epf_check, затем вызовите epf_build или erf_build. "
             "project — папка, путь к JSON или сам объект JSON. Пути ограничены рабочим каталогом. "
-            "Сборка проверяет EPF и ERF обратной выгрузкой без выполнения кода."
+            "backend=native собирает и читает EPF и ERF без 1С, ibcmd проверяет выгрузкой платформы. "
+            "В режиме auto при отсутствии 1С используется native. Код модулей не выполняется."
         ),
         log_level="WARNING",
     )
 
     @server.tool()
     def epf_doctor() -> dict:
-        """Показать рабочий каталог, версии библиотек и готовность утилиты ibcmd 1С."""
+        """Показать рабочий каталог, версии библиотек и выбранный режим сборки."""
         return service.doctor()
 
     @server.tool()
@@ -53,29 +57,33 @@ def create_server(service: Service):
         return service.sources(project, folder)
 
     @server.tool()
-    def epf_build(project: str | dict, output: str = "", force: bool = False) -> dict:
+    def epf_build(
+        project: str | dict, output: str = "", force: bool = False, backend: Backend = "auto"
+    ) -> dict:
         """Собрать и проверить .epf. output относительно --root, по умолчанию out/Имя.epf в проекте.
-        force=true заменяет имеющийся .epf только после успешной проверки нового файла.
+        Для сборки без 1С задайте backend=native. force=true заменяет файл после успешной проверки.
         """
-        return service.build(project, output, force)
+        return service.build(project, output, force, backend)
 
     @server.tool()
-    def epf_inspect(path: str) -> dict:
-        """Выгрузить состав .epf через ibcmd. Возвращает формы, макеты, области, параметры и SHA-256."""
-        return service.inspect(path)
+    def epf_inspect(path: str, backend: Backend = "auto") -> dict:
+        """Прочитать формы, макеты, области, параметры и SHA-256. backend=native работает без 1С."""
+        return service.inspect(path, backend)
 
     @server.tool()
-    def erf_build(project: str | dict, output: str = "", force: bool = False) -> dict:
+    def erf_build(
+        project: str | dict, output: str = "", force: bool = False, backend: Backend = "auto"
+    ) -> dict:
         """Собрать внешний отчёт. Пример проекта — {"kind":"erf","name":"Продажи","templates":[{"name":"СКД","skd":{"query":"ВЫБРАТЬ 1 КАК Номер"}}]}."""
         spec, _ = load_project(project, service.root)
         if spec.kind != "erf":
             raise ValueError("Укажите kind=erf")
-        return service.build(project, output, force)
+        return service.build(project, output, force, backend)
 
     @server.tool()
-    def erf_inspect(path: str) -> dict:
+    def erf_inspect(path: str, backend: Backend = "auto") -> dict:
         """Проверить состав .erf, основную схему, параметры и варианты."""
-        return service.inspect(path)
+        return service.inspect(path, backend)
 
     register(server, service.root or Path.cwd())
     return server

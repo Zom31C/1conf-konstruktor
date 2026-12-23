@@ -33,7 +33,7 @@ try {
         New-Item -ItemType Directory -Path 'work' | Out-Null
     }
     & ./.venv/Scripts/python.exe -I -X utf8 -m konstruktor doctor
-    if ($LASTEXITCODE) {Write-Warning 'Check ibcmd before building an EPF or ERF.'}
+    if ($LASTEXITCODE) {Write-Warning 'Check doctor output. Standalone build is available with --native.'}
 } finally {
     Pop-Location
 }

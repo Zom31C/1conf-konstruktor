@@ -185,8 +185,15 @@ def render(spec: Project, base: Path, folder: Path):
             )
             if template.is_skd:
                 schema = materialize(base, template)
-                if template.name == spec.main_schema and not schema.inspect()["counts"]["datasets"]:
+                counts = schema.inspect()["counts"]
+                if template.name == spec.main_schema and not counts["datasets"]:
                     raise ValueError("В основной схеме нет наборов данных")
+                if not counts["variants"]:
+                    # При чтении схемы без вариантов 1С добавляет пустой вариант сама.
+                    schema.apply({"variants": [{"name": "Основной", "groups": [], "select": []}]})
+                    result["warnings"].append(
+                        f"{template.name}: добавлен стандартный вариант Основной"
+                    )
                 if schema.check():
                     result["warnings"].extend(f"{template.name}: {msg}" for msg in schema.check())
                 (target / "Template.xml").write_bytes(schema.to_bytes())

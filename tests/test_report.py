@@ -32,6 +32,14 @@ class ReportTests(unittest.TestCase):
         spec["templates"].append(self.skd)
         self.assertEqual(self.service.check(spec)["templates"]["Схема"]["counts"]["datasets"], 1)
 
+    def test_native_report_with_empty_variants(self):
+        self.skd["skd"]["variants"] = []
+        built = self.service.build(self.spec, backend="native")
+        self.assertEqual(built["templates"]["Схема"]["variants"], ["Основной"])
+        self.assertIn("Основной", built["warnings"][0])
+        self.assertEqual(built["modules"], [])
+        self.assertEqual(built["forms"], {})
+
     def test_guards(self):
         with self.assertRaises(ValueError):
             self.service.build(self.spec, "ошибка.epf")

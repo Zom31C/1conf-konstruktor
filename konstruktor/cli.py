@@ -16,8 +16,25 @@ def parser():
     )
     commands = cli.add_subparsers(dest="action", required=True)
 
+    def mode(cmd):
+        options = cmd.add_mutually_exclusive_group()
+        options.add_argument(
+            "--backend",
+            choices=("auto", "native", "ibcmd"),
+            default="auto",
+            help="native работает без платформы 1С, auto использует ibcmd при наличии",
+        )
+        options.add_argument(
+            "--native",
+            action="store_const",
+            const="native",
+            dest="backend",
+            help="сокращение для --backend native",
+        )
+
     def platform_command(name, help):
         cmd = commands.add_parser(name, help=help)
+        mode(cmd)
         cmd.add_argument("--ibcmd", help="путь к утилите ibcmd платформы 1С")
         cmd.add_argument("--cf", help="файл .cf для загрузки в одноразовую базу")
         return cmd
@@ -26,6 +43,7 @@ def parser():
     client = commands.add_parser("config", help="показать настройки MCP для клиента")
     client.add_argument("client", choices=("codex", "claude", "opencode", "opencode-v1", "json"))
     client.add_argument("--root", type=Path, default=Path.cwd())
+    mode(client)
     commands.add_parser("schema", help="вывести JSON Schema проекта")
     for action, description in (
         ("init", "создать проект"),
@@ -38,7 +56,7 @@ def parser():
         cmd.add_argument("--title", default=None)
     check = commands.add_parser("check", help="проверить проект локально без 1С")
     sources = commands.add_parser("sources", help="записать комплект XML для Конфигуратора")
-    build = platform_command("build", "собрать EPF или ERF и проверить обратной выгрузкой")
+    build = platform_command("build", "собрать EPF или ERF и проверить чтением результата")
     for cmd in (check, sources, build):
         cmd.add_argument("project", help="папка проекта, JSON-файл или - для JSON из stdin")
     sources.add_argument("folder", help="новый каталог XML")
@@ -60,7 +78,12 @@ def main():
             sys.stdout.reconfigure(encoding="utf-8")
         print(config(**args))
         return 0
-    service = Service(args.pop("root", None), args.pop("ibcmd", None), args.pop("cf", None))
+    service = Service(
+        args.pop("root", None),
+        args.pop("ibcmd", None),
+        args.pop("cf", None),
+        args.pop("backend", "auto"),
+    )
     if action == "serve":
         from .server import create_server
 

@@ -138,7 +138,7 @@ class ProjectTests(unittest.TestCase):
                 self.api.build(self.spec, "result.epf")
             call.assert_not_called()
             with self.assertRaisesRegex(ValueError, "test"):
-                self.api.build(self.spec, "result.epf", force=True)
+                self.api.build(self.spec, "result.epf", force=True, backend="ibcmd")
         self.assertEqual(old.read_bytes(), b"old")
         self.assertEqual(list(self.root.iterdir()), [old])
 

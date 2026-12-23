@@ -75,6 +75,27 @@ class StdioTest(unittest.TestCase):
                 "templates": [{"name": "СКД", "skd_source": "Схема.xml"}],
             }
             self.assertEqual((await tool("epf_check", project=report))["main_schema"], "СКД")
+            for kind, project in [("epf", spec), ("erf", report)]:
+                path = "Автономно." + kind
+                built = await tool(kind + "_build", project=project, output=path, backend="native")
+                self.assertEqual(built["backend"], "native")
+                self.assertFalse(built["platform_verified"])
+                self.assertTrue(built["verified"])
+                checked = await tool(kind + "_inspect", path=path, backend="native")
+                self.assertEqual(checked["sha256"], built["sha256"])
+                if os.environ.get("TEST_IBCMD") == "1":
+                    exported = await tool(kind + "_inspect", path=path, backend="ibcmd")
+                    self.assertTrue(exported["platform_verified"])
+                    for field in (
+                        "name",
+                        "default_form",
+                        "forms",
+                        "templates",
+                        "modules",
+                        "main_schema",
+                        "sha256",
+                    ):
+                        self.assertEqual(exported.get(field), built.get(field), field)
             if os.environ.get("TEST_IBCMD") == "1":
                 self.assertTrue(doctor["ready"], doctor)
                 built = await tool("epf_build", project=spec, output="результат.epf")
