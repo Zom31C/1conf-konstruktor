@@ -19,6 +19,7 @@ from .metadata import encoded
 from .platform import Platform, fingerprint, run
 from .project import initialize, inside, load_project
 from .render import render
+from .unpack_project import export_project
 from .versions import NATIVE_XML_VERSION, resolve_version, version_warning
 
 
@@ -138,6 +139,9 @@ class Service:
             publish(staged, dest, False)
         return {**result, "output": str(dest), "size": len(value)}
 
+    def epf_to_project(self, source, folder="", backend="auto"):
+        return export_project(self, source, folder, backend)
+
     def form_to_bsl(self, source, name="", output="", xml_version="auto"):
         if output and Path(output).suffix.lower() != ".bsl":
             raise ValueError("Для формы укажите выходной файл .bsl")
@@ -200,17 +204,20 @@ class Service:
 
     def check(self, project, backend="auto", xml_version="auto"):
         spec, base = self._project(project, xml_version)
-        if backend != "auto":
-            self.select(backend)
+        selected = self.select(backend)
         with TemporaryDirectory(prefix="epf_") as temp:
-            result = render(spec, base, Path(temp))
-            issues = native.check_forms(Path(temp) / f"{spec.name}.xml")
+            result = render(spec, base, Path(temp), native=True)
+            forms, templates = native.check_parts(Path(temp) / f"{spec.name}.xml")
+            issues = forms + templates
             if issues and (backend == "native" or self.backend == "native"):
                 raise ValueError("\n".join(issues))
+            result["warnings"].extend(f"native: {issue}" for issue in issues)
             return {
                 **result,
-                "checked": True,
-                "native_forms_ok": not issues,
+                "backend": selected,
+                "checked": not (issues and selected == "native"),
+                "native_forms_ok": not forms,
+                "native_templates_ok": not templates,
                 "native_xml_version": NATIVE_XML_VERSION,
                 "native_issues": issues,
             }
@@ -239,7 +246,7 @@ class Service:
         with TemporaryDirectory(prefix=".epf_", dir=dest.parent) as temp:
             work = Path(temp)
             xml = work / "xml"
-            expected = render(spec, base, xml)
+            expected = render(spec, base, xml, native=backend == "native")
             binary = work / ("result" + suffix)
             result = self.execute(
                 backend, work, binary, xml / f"{spec.name}.xml", auto_xml=spec.xml_version == "auto"

@@ -106,6 +106,18 @@ class StdioTest(unittest.TestCase):
                 self.assertTrue(built["verified"])
                 checked = await tool(kind + "_inspect", path=path, backend="native")
                 self.assertEqual(checked["sha256"], built["sha256"])
+                project_copy = await tool(
+                    "epf_to_project", source=path, folder="Копия" + kind, backend="native"
+                )
+                self.assertTrue(project_copy["checked"])
+                self.assertTrue(Path(project_copy["project"]).is_file())
+                second = await tool(
+                    kind + "_build",
+                    project=project_copy["project"],
+                    output="Новая." + kind,
+                    backend="native",
+                )
+                self.assertEqual(second["sha256"], built["sha256"])
                 if kind == "epf":
                     form = await tool("form_to_bsl", source=path)
                     self.assertIn("ПоказатьРасчет", form["bsl"])

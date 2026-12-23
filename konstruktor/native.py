@@ -63,19 +63,43 @@ def compile_form(path, info):
             info[1][0].text,
         )
     except ValueError as exc:
-        raise ValueError(f"Форма {path.name}: {exc}") from exc
+        raise ValueError(
+            "\n".join(f"Форма {path.name}: {line}" for line in str(exc).splitlines())
+        ) from exc
 
 
-def check_forms(source):
-    """Проверка тем же кодом, который пишет форму в EPF и ERF."""
+def compile_template(path, skd):
+    # Исходный MXL из проекта уже проверен при чтении. Сохраняем его версию и данные.
+    original = path / "Ext/Template.mxl"
+    if not skd and original.is_file():
+        return original.read_bytes()
+    xml = (path / "Ext/Template.xml").read_bytes()
+    try:
+        return write_schema(xml) if skd else write_binary(read_bytes(xml))
+    except (ValueError, NotImplementedError) as exc:
+        raise ValueError(f"Макет {path.name}: {exc}") from exc
+
+
+def check_parts(source):
+    """Проверка тем же кодом, который пишет формы и макеты в EPF и ERF."""
     obj = parse_xml(source.read_bytes())[0]
     issues = []
     for part in obj.findall("ChildObjects/Form"):
         try:
             compile_form(source.with_suffix("") / "Forms" / part.text, obj.find("InternalInfo"))
         except ValueError as exc:
-            issues.append(str(exc))
-    return issues
+            issues.extend(str(exc).splitlines())
+    template_issues = []
+    for part in obj.findall("ChildObjects/Template"):
+        path = source.with_suffix("") / "Templates" / part.text
+        item = parse_xml(path.with_suffix(".xml").read_bytes())[0]
+        try:
+            compile_template(
+                path, item.findtext("Properties/TemplateType") == "DataCompositionSchema"
+            )
+        except ValueError as exc:
+            template_issues.append(str(exc))
+    return issues, template_issues
 
 
 def assemble(source):
@@ -92,6 +116,7 @@ def assemble(source):
     files = {"root": f"{{2,{root},}}".encode("utf-8-sig"), "version": encode(VERSION)}
     forms = {}
     templates = {}
+    issues = []
     for part in obj.find("ChildObjects"):
         key = part.text
         path = folder / (part.tag + "s") / key
@@ -103,14 +128,24 @@ def assemble(source):
             files[str(uid)] = encode(
                 [1, [1, [0, [13, meta, 0, 1, [1, ["#", APPLICATION, 1]]], [0]]], 0]
             )
-            content = compile_form(path, info)
+            try:
+                content = compile_form(path, info)
+            except ValueError as exc:
+                issues.append(str(exc))
+                continue
         else:
             templates[key] = uid
             skd = item.findtext("Properties/TemplateType") == "DataCompositionSchema"
             files[str(uid)] = encode([1, [2, 6 if skd else 0, meta], 0])
-            xml = (path / "Ext/Template.xml").read_bytes()
-            content = write_schema(xml) if skd else write_binary(read_bytes(xml))
+            try:
+                content = compile_template(path, skd)
+            except ValueError as exc:
+                issues.append(str(exc))
+                continue
         files[str(uid) + ".0"] = content
+
+    if issues:
+        raise ValueError("\n".join(issues))
 
     default = (obj.findtext("Properties/DefaultForm") or "").split(".")[-1]
     schema = (obj.findtext("Properties/MainDataCompositionSchema") or "").split(".")[-1]

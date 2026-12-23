@@ -51,13 +51,18 @@ def create_server(service: Service):
     def epf_check(
         project: str | dict, backend: Backend = "auto", xml_version: XmlVersion = "auto"
     ) -> dict:
-        """Проверить проект без запуска 1С. backend=native требует совместимости форм, иначе ограничения перечислены в native_issues."""
+        """Проверить проект без запуска 1С. backend=native сообщает все ошибки форм. В auto см. native_issues и warnings. Параметры расшифровки в detail_parameters."""
         return service.check(project, backend, xml_version)
 
     @server.tool()
     def epf_sources(project: str | dict, folder: str, xml_version: XmlVersion = "auto") -> dict:
         """Создать XML и BSL в новой папке без запуска 1С. xml_version берётся из разметки или задаётся строкой, например "2.20"."""
         return service.sources(project, folder, xml_version)
+
+    @server.tool()
+    def epf_to_project(source: str, folder: str = "", backend: Backend = "auto") -> dict:
+        """Выгрузить EPF или ERF в новый проект с project.json, разметкой всех форм, модулями и макетами. Без folder создаёт <имя>_project."""
+        return service.epf_to_project(source, folder, backend)
 
     @server.tool()
     def form_to_bsl(

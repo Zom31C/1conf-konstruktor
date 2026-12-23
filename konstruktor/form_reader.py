@@ -8,7 +8,7 @@ from bsl_trans_form.xmlio import NAMESPACES, element, ensure, serialize
 from bsl_trans_form.xmlio import parse as parse_xml
 from mxlbuilder.v8serial import parse
 
-from . import choices
+from . import choices, pictures
 from .form_binary import (
     COLOR_NAMES,
     COLORS,
@@ -190,6 +190,7 @@ class FormReader:
             cmd = ET.SubElement(ensure(node, "Commands"), "Command", name=c[2], id=str(c[1][0]))
             localized(cmd, c[3])
             localized(cmd, c[4], "ToolTip")
+            pictures.restore(cmd, c[7])
             prop(cmd, "Action", c[8])
             prop(cmd, "ModifiesSavedData", c[10], 0)
             enum(cmd, "CurrentRowUse", c[18], "Use DontUse Auto", 2)
@@ -277,6 +278,7 @@ class FormReader:
             )
             localized(node, r[6])
             enum(node, "Representation", r[10], "Text Picture PictureAndText Auto", 3)
+            pictures.restore(node, r[25])
             prop(node, "CommandName", "Form.Command." + self.commands[r[8][0]])
             enum(node, "LocationInCommandBar", r[49], LOCATION_IN_BAR)
         elif kind == "LabelDecoration":
@@ -332,6 +334,7 @@ class FormReader:
             node.append(child)
 
     def field(self, node, r):
+        pictures.restore(node, r[29], "HeaderPicture")
         if r[12][0]:
             prop(node, "FooterDataPath", self.paths[tuple(step[0] for step in r[12][1:])])
         localized(node, r[18], "WarningOnEdit")

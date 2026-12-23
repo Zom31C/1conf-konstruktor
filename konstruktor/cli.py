@@ -47,6 +47,11 @@ def parser():
         return cmd
 
     platform_command("doctor", "проверить окружение и наличие 1С")
+    unpack = platform_command("epf_to_project", "выгрузить EPF или ERF в новый проект")
+    unpack.add_argument("source", help="файл .epf или .erf")
+    unpack.add_argument(
+        "folder", nargs="?", default="", help="новая папка, по умолчанию <имя>_project"
+    )
     for action, description in (
         ("form_to_bsl", "извлечь управляемую форму в BSL"),
         ("template_read", "извлечь макет в JSON, BSL, XML или MXL"),
@@ -146,6 +151,8 @@ def main():
         else:
             result = getattr(service, action)(**args)
         print(json.dumps(result, indent=2, ensure_ascii=False))
+        if action == "check" and not result["checked"]:
+            return 1
         return 0 if result.get("ready", True) else 1
     except (OSError, ValueError, RuntimeError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)

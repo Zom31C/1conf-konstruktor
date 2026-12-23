@@ -2,12 +2,13 @@
 
 import base64
 import re
+from contextvars import ContextVar
 
 from bsl_trans_form.xmlio import read_form
 from mxlbuilder._webcolors import WEB_COLORS
 from mxlbuilder.v8serial import Atom, dump, parse
 
-from . import choices
+from . import choices, pictures
 from .records import EVENTS, FIELDS, GROUPS, record
 
 ITEM_TYPES = {
@@ -304,6 +305,19 @@ ENUM_PROPERTIES["Table"].update(
 ENUM_PROPERTIES["Label"] = {"HorizontalAlign": (2, HORIZONTAL), "VerticalAlign": (3, VERTICAL)}
 
 
+# Один независимый список на запись формы, в том числе при параллельных вызовах MCP.
+_issues: ContextVar[list[str] | None] = ContextVar("form_issues", default=None)
+
+
+def issue(node, message):
+    label = " ".join(filter(None, (node.tag, node.get("name"))))
+    text = f"{label}: {message}"
+    issues = _issues.get()
+    if issues is None:
+        raise ValueError(text)
+    issues.append(text)
+
+
 def check(node, allowed, *groups):
     if node is None:
         raise ValueError("В форме отсутствует обязательный служебный элемент")
@@ -313,10 +327,8 @@ def check(node, allowed, *groups):
         keys.update(ENUM_PROPERTIES.get(group, {}))
         keys.update(COLORS.get(group, {}))
     unknown = sorted({child.tag for child in node} - keys)
-    if unknown:
-        raise ValueError(
-            f"{node.tag} {node.get('name', '')}: не поддерживается {', '.join(unknown)}"
-        )
+    for key in unknown:
+        issue(node, f"не поддерживается {key}")
 
 
 def text_at(n, k):
@@ -332,12 +344,18 @@ def number(n, k, default=0):
     if value is None:
         return default
     if k == "ListChoiceMode" and value not in ("true", "false"):
-        raise ValueError(f"{n.get('name')}: ListChoiceMode ожидает Истина или Ложь")
+        issue(n, "ListChoiceMode ожидает Истина или Ложь")
+        return default
     if k in ("ChoiceListHeight", "DropListWidth") and not value.isdecimal():
-        raise ValueError(f"{n.get('name')}: {k} ожидает неотрицательное целое число")
+        issue(n, f"{k} ожидает неотрицательное целое число")
+        return default
     if value in ("true", "false", "auto"):
         return {"true": 1, "false": 0, "auto": 2}[value]
-    return int(value)
+    try:
+        return int(value)
+    except ValueError:
+        issue(n, f"недопустимое значение {k}={value}")
+        return default
 
 
 def set_numbers(n, rec, **indices):
@@ -356,7 +374,8 @@ def write_properties(n, rec, kind):
             rec[idx] = [3, space, [code]]
         elif value is not None:
             if not re.fullmatch(r"#[a-fA-F0-9]{6}", value):
-                raise ValueError(f"{key}: неизвестный цвет {value}, укажите #RRGGBB")
+                issue(n, f"{key}: неизвестный цвет {value}, укажите #RRGGBB")
+                continue
             rec[idx] = [3, 0, [int.from_bytes(bytes.fromhex(value[1:]), "little")]]
 
 
@@ -366,8 +385,9 @@ def choice(n, k, options, default=0):
         return default
     try:
         return (options.split() if isinstance(options, str) else options).index(val)
-    except ValueError as exc:
-        raise ValueError(f"Не поддерживается {k}={val}") from exc
+    except ValueError:
+        issue(n, f"не поддерживается {k}={val}")
+        return default
 
 
 def localized(n, k="Title"):
@@ -387,7 +407,8 @@ def events(n, kind, skip=()):
             continue
         uid = EVENTS[kind].get(name)
         if not uid or not item.text:
-            raise ValueError(f"Не поддерживается событие {n.tag}.{name}")
+            issue(n, f"не поддерживается событие {name}")
+            continue
         pairs.append((uid, item.text))
     pairs.sort()
     result = [len(pairs)]
@@ -399,7 +420,8 @@ def events(n, kind, skip=()):
     return result
 
 
-def pattern(n, types):
+def pattern(owner, types):
+    n = owner.find("Type")
     result = ["Pattern"]
     if n is None:
         return result
@@ -423,8 +445,9 @@ def pattern(n, types):
         elif tag in types:
             result.append(["#", Atom(types[tag])])
         else:
-            raise ValueError(
-                f"Нет идентификатора типа {tag}. Для ссылок на конфигурацию используйте ibcmd и --cf"
+            issue(
+                owner,
+                f"Нет идентификатора типа {tag}. Для ссылок на конфигурацию используйте ibcmd и --cf",
             )
     return result
 
@@ -439,7 +462,7 @@ def attribute(n, types):
         0,
         n.get("name"),
         localized(n),
-        pattern(n.find("Type"), types),
+        pattern(n, types),
         RIGHTS,
         RIGHTS,
         [0, 0],
@@ -460,8 +483,16 @@ def attribute(n, types):
     ]
 
 
+def picture(n, key="Picture"):
+    try:
+        return pictures.encode(n.find(key))
+    except ValueError as exc:
+        issue(n, str(exc))
+        return pictures.EMPTY
+
+
 def command(n):
-    check(n, "Title ToolTip Action ModifiesSavedData CurrentRowUse")
+    check(n, "Title ToolTip Action ModifiesSavedData CurrentRowUse Picture")
     mode = choice(n, "CurrentRowUse", "Use DontUse Auto", 2)
     return [
         9,
@@ -471,7 +502,7 @@ def command(n):
         localized(n, "ToolTip"),
         RIGHTS,
         [0, 0, 0],
-        [4, 0, [0], "", -1, -1, 1, 0, ""],
+        picture(n),
         n.findtext("Action"),
         3,
         number(n, "ModifiesSavedData"),
@@ -520,7 +551,8 @@ class Layout:
         if not path:
             return [0]
         if path.casefold() not in self.paths:
-            raise ValueError(f"Не поддерживается путь к данным {path}")
+            issue(n, f"не поддерживается {key}={path}")
+            return [0]
         return self.paths[path.casefold()]
 
     def children(self, n, rec, start):
@@ -532,7 +564,8 @@ class Layout:
             tag = node.tag
             kind = "Group" if tag in GROUPS else "Field" if tag in FIELDS else tag
             if kind not in ITEM_TYPES:
-                raise ValueError(f"Не поддерживается элемент {tag}")
+                issue(node, f"не поддерживается элемент {tag}")
+                continue
             fn = {
                 "Group": self.group,
                 "Field": self.field,
@@ -587,11 +620,12 @@ class Layout:
         return r
 
     def field(self, n):
-        common = "DataPath FooterDataPath Title ToolTip TitleLocation EditMode ContextMenu ExtendedTooltip Events WarningOnEdit FooterText "
+        common = "DataPath FooterDataPath HeaderPicture Title ToolTip TitleLocation EditMode ContextMenu ExtendedTooltip Events WarningOnEdit FooterText "
         r = identity(n, record("Field"))
         r[7] = choice(n, "TitleLocation", LOCATION, 1)
         r[9], r[10], r[11] = localized(n), localized(n, "ToolTip"), self.path(n)
         r[12] = self.path(n, "FooterDataPath")
+        r[29] = picture(n, "HeaderPicture")
         r[18], r[19] = localized(n, "WarningOnEdit"), localized(n, "FooterText")
         write_properties(n, r, "Field")
         r[26] = choice(n, "EditMode", "Directly Enter EnterOnInput", 1)
@@ -601,7 +635,10 @@ class Layout:
         write_properties(n, opts, n.tag)
         if n.tag in choices.TAGS:
             common += "ChoiceList "
-            opts[1] = choices.to_binary(n.find("ChoiceList"))
+            try:
+                opts[1] = choices.to_binary(n.find("ChoiceList"))
+            except ValueError as exc:
+                issue(n, f"ChoiceList: {exc}")
         if n.tag == "PictureField":
             common += "NonselectedPictureText "
             opts[9] = localized(n, "NonselectedPictureText")
@@ -642,7 +679,7 @@ class Layout:
     def button(self, n):
         check(
             n,
-            "Type Title CommandName Representation ExtendedTooltip LocationInCommandBar",
+            "Type Title CommandName Representation Picture ExtendedTooltip LocationInCommandBar",
         )
         r = identity(n, record("Button"), 5)
         mode = choice(n, "Type", "CommandBarButton UsualButton Hyperlink CommandBarHyperlink", 1)
@@ -650,9 +687,14 @@ class Layout:
         r[6] = localized(n)
         key = n.findtext("CommandName", "").casefold()
         if not key.startswith("form.command.") or key[13:] not in self.commands:
-            raise ValueError(f"Ожидается кнопка команды формы: {n.get('name')}")
-        r[8][0] = self.commands[key[13:]]
+            issue(
+                n,
+                f"ожидается кнопка команды формы, получено CommandName={n.findtext('CommandName')}",
+            )
+        else:
+            r[8][0] = self.commands[key[13:]]
         r[10] = choice(n, "Representation", "Text Picture PictureAndText Auto", 3)
+        r[25] = picture(n)
         write_properties(n, r, "Button")
         r[49] = choice(n, "LocationInCommandBar", LOCATION_IN_BAR)
         r[15] = (2, 0, 1, 1)[r[49]]
@@ -666,7 +708,7 @@ class Layout:
             + " ".join((*ADDITIONS, *TABLE_FLAGS)),
         )
         if n.find("RowFilter") is not None and n.find("RowFilter").get("xsi:nil") != "true":
-            raise ValueError("Не поддерживается отбор таблицы")
+            issue(n, "не поддерживается отбор таблицы RowFilter")
         r = identity(n, record("Table"), 5)
         r[6] = choice(n, "TitleLocation", LOCATION, 0)
         r[8] = choice(n, "CommandBarLocation", COMMAND_BAR_LOCATION, 1)
@@ -731,12 +773,25 @@ class Layout:
 
 def write_form(xml, code, object_type, type_id):
     root = read_form(xml)
+    issues = []
+    token = _issues.set(issues)
+    try:
+        data = form_record(root, code, object_type, type_id)
+    finally:
+        _issues.reset(token)
+    # Не записываем даже частично собранную форму при наличии ошибок.
+    if issues:
+        raise ValueError("\n".join(dict.fromkeys(issues)))
+    return dump(data).encode("utf-8-sig")
+
+
+def form_record(root, code, object_type, type_id):
     types = {**TYPES, object_type: type_id}
     attrs = [attribute(n, types) for n in root.findall("Attributes/Attribute")]
     params = []
     for n in root.findall("Parameters/Parameter"):
         check(n, "Type KeyParameter")
-        params.append([0, n.get("name"), pattern(n.find("Type"), types), number(n, "KeyParameter")])
+        params.append([0, n.get("name"), pattern(n, types), number(n, "KeyParameter")])
     commands = [command(n) for n in root.findall("Commands/Command")]
     settings = Atom("#base64:" + base64.b64encode(SETTINGS.encode("utf-8-sig")).decode())
     data = [
@@ -751,7 +806,7 @@ def write_form(xml, code, object_type, type_id):
         0,
         0,
     ]
-    return dump(data).encode("utf-8-sig")
+    return data
 
 
 def inspect_form(data):
@@ -772,6 +827,8 @@ def inspect_form(data):
     if len(names) != attrs[1] or len(actions) != commands[1]:
         raise ValueError("Повреждён список реквизитов или команд")
     info = {"attributes": names, "commands": actions, "events": [], "buttons": [], "fields": []}
+    for c in commands[2:]:
+        pictures.describe(info, "Command." + c[2], pictures.reference(c[7]))
     kinds = {Atom(uid): kind for kind, uid in ITEM_TYPES.items()}
 
     def handlers(items):
@@ -786,6 +843,7 @@ def inspect_form(data):
                 if path[0]:
                     info["fields"].append(paths[tuple(step[0] for step in path[1:])])
             if kind == "Field":
+                pictures.describe(info, "HeaderPicture." + child[6], pictures.reference(child[29]))
                 handlers(child[40])
                 kind_tag = FIELD_TAGS.get(child[5])
                 if kind_tag in choices.TAGS:
@@ -813,6 +871,7 @@ def inspect_form(data):
                     handlers(child[20][2])
                 children(child, 21)
             elif kind == "Button":
+                pictures.describe(info, "Button." + child[5], pictures.reference(child[25]))
                 info["buttons"].append(buttons[child[8][0]])
             elif kind == "LabelDecoration":
                 handlers(child[18][5])

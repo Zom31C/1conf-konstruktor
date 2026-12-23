@@ -12,7 +12,7 @@ from bsl_trans_form.syntax import Parser, Ref
 from bsl_trans_form.verify import compare_xml
 from bsl_trans_form.xmlio import FormError, ensure, read_form
 
-from . import choices
+from . import choices, pictures
 
 
 class LayoutBuilder(Builder):
@@ -32,6 +32,12 @@ class LayoutBuilder(Builder):
             target = owner + "." + PROPS["ListChoiceMode"].casefold()
             if isinstance(expr, Ref) and expr.name in ("true", "false"):
                 expr = Ref("истина" if expr.name == "true" else "ложь")
+        if (
+            key in ("картинка", "картинкашапки")
+            and isinstance(expr, Ref)
+            and expr.name in pictures.BY_NAME
+        ):
+            expr = pictures.BY_NAME[expr.name]
         super().assign(target, expr, hint)
 
 
@@ -39,7 +45,15 @@ def bsl_to_xml(source):
     if isinstance(source, bytes):
         source = source.decode("utf-8-sig")
     if not any(
-        k in source.casefold() for k in ("списоквыбора", "listchoicemode", "listchoisemode")
+        k in source.casefold()
+        for k in (
+            "списоквыбора",
+            "listchoicemode",
+            "listchoisemode",
+            "библиотекакартинок.",
+            "picturelib.",
+            "stdpicture.",
+        )
     ):
         return compile_form(source)
     parser = Parser(source)

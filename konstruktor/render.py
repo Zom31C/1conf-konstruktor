@@ -12,7 +12,7 @@ from mxlbuilder import document_from_dict, read_bytes, write_document
 from mxlbuilder.convert import convert
 from mxlbuilder.validation import validate
 
-from . import choices
+from . import choices, pictures
 from .layout import bsl_to_xml, xml_to_bsl
 from .metadata import descriptor, encoded
 from .project import Project, inside, load_json
@@ -55,6 +55,11 @@ def add_main(root, name, report=False):
     ET.SubElement(attr, "MainAttribute").text = "true"
 
 
+def text_at_picture(node, key):
+    picture = node.find(key)
+    return picture.findtext("xr:Ref") if picture is not None else None
+
+
 def form_info(root):
     info = {
         "attributes": [node.get("name") for node in root.findall("Attributes/Attribute")],
@@ -72,6 +77,16 @@ def form_info(root):
     }
 
     for node in root.iter():
+        if node.tag in ("Button", "Command"):
+            pictures.describe(
+                info, node.tag + "." + node.get("name", ""), text_at_picture(node, "Picture")
+            )
+        if node.find("HeaderPicture") is not None:
+            pictures.describe(
+                info,
+                "HeaderPicture." + node.get("name", ""),
+                text_at_picture(node, "HeaderPicture"),
+            )
         if node.tag in choices.TAGS:
             choices.describe(
                 info,
@@ -118,12 +133,27 @@ def template_info(doc):
     return {
         "areas": sorted(a.name for a in doc.named_items),
         "parameters": sorted(doc.parameters(include_templates=True)),
+        "detail_parameters": sorted(
+            {
+                cell.detail_parameter
+                for row in doc.rows
+                for _, cell in row.cells
+                if cell.detail_parameter
+            }
+            | {drawing.detail_parameter for drawing in doc.drawings if drawing.detail_parameter}
+        ),
     }
 
 
-def layout_document(base, template, target):
+def layout_document(base, template, target, *, native=False):
     if template.source is not None:
         path = inside(base, template.source)
+        if native and path.suffix.casefold() == ".mxl":
+            raw = path.read_bytes()
+            if raw.startswith(b"MOXCEL"):
+                doc = read_bytes(raw)
+                target.with_suffix(".mxl").write_bytes(raw)
+                return doc
         if path.suffix.casefold() != ".json":
             if path.suffix.casefold() not in {
                 ".mxl",
@@ -180,7 +210,7 @@ def project_forms(spec, base, only=None):
     return forms, target, version_warning(versions, target)
 
 
-def render(spec: Project, base: Path, folder: Path):
+def render(spec: Project, base: Path, folder: Path, *, native=False):
     forms, target_version, warning = project_forms(spec, base)
     spec = spec.model_copy(update={"xml_version": target_version})
     folder.mkdir(parents=True, exist_ok=True)
@@ -252,7 +282,7 @@ def render(spec: Project, base: Path, folder: Path):
                 (target / "Template.xml").write_bytes(schema.to_bytes())
                 result["templates"][template.name] = schema_info(schema)
                 continue
-            doc = layout_document(base, template, target / "Template.xml")
+            doc = layout_document(base, template, target / "Template.xml", native=native)
             report = validate(doc)
             if not report["valid"]:
                 raise ValueError(", ".join(report["errors"]))
