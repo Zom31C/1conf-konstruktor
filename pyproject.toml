@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "1conf-konstruktor"
-version = "0.6.0"
+version = "0.7.0"
 description = "Сборка внешних обработок и отчётов 1С из BSL и макетов через CLI и MCP stdio"
 readme = "README.md"
 license = "MIT"

@@ -130,6 +130,19 @@ class StdioTest(unittest.TestCase):
                     self.assertIn(
                         "Шапка", (await tool("template_read", source=path))["document"]["areas"]
                     )
+                    patched = await tool(
+                        "epf_patch_module",
+                        source=path,
+                        module="Процедура ОбновленныйКод() Экспорт\nКонецПроцедуры",
+                        output="Патч.epf",
+                    )
+                    self.assertTrue(patched["module_verified"])
+                    self.assertTrue(patched["metadata_verified"])
+                    self.assertEqual(patched["format"], "8.3.26")
+                    self.assertEqual(patched["source"], str(root / path))
+                    checked_patch = await tool("epf_inspect", path="Патч.epf", backend="native")
+                    self.assertEqual(checked_patch["forms"], checked["forms"])
+                    self.assertEqual(checked_patch["templates"], checked["templates"])
                 else:
                     field = checked["forms"]["Форма"]["choice_fields"]["Статус"]
                     self.assertEqual(field, {"list_choice_mode": True, "items": 1})

@@ -70,7 +70,10 @@ class Service:
 
     def execute(self, backend, work, binary, source=None, *, auto_xml=False):
         if backend == "native":
-            info = native.execute(binary, source)
+            try:
+                info = native.execute(binary, source)
+            except native.FormatError as exc:
+                raise self.format_error(exc) from exc
         else:
             info = self.platform.execute(work, binary, source, auto_xml=auto_xml)
         return {
@@ -275,6 +278,65 @@ class Service:
                     )
             publish(binary, dest, force)
         return {**result, spec.kind: str(dest)}
+
+    def format_error(self, exc):
+        try:
+            exe = self.platform.executable()
+            hint = f"Доступен ibcmd: {exe}. Повторите с backend=ibcmd."
+        except (OSError, ValueError):
+            hint = "ibcmd не найден. Установите 1С или задайте --ibcmd либо переменную IBCMD."
+        return ValueError(f"{exc} {hint}")
+
+    def patch_module(self, source, module, output="", force=False):
+        epf = self.path(source)
+        if not epf.is_file() or epf.suffix.lower() not in (".epf", ".erf"):
+            raise ValueError(f"Укажите существующий файл .epf или .erf: {epf}")
+        if module.rstrip().lower().endswith(".bsl"):
+            path = self.path(module)
+            if not path.is_file():
+                raise ValueError(f"Файл модуля не найден: {path}")
+            code = path.read_text("utf-8-sig")
+        else:
+            code = module
+        dest = self.path(output) if output else epf.with_name(epf.stem + "_patched" + epf.suffix)
+        if dest == epf:
+            raise ValueError("Выходной файл должен отличаться от исходного")
+        if dest.suffix.lower() != epf.suffix.lower():
+            raise ValueError(f"Выходной файл должен иметь расширение {epf.suffix}")
+        if dest.exists() and not force:
+            raise FileExistsError(f"Файл уже существует: {dest}. Для замены укажите force")
+        data = epf.read_bytes()
+        try:
+            binary, info = native.patch_module(data, code)
+        except native.FormatError as exc:
+            raise self.format_error(exc) from exc
+        key = info["module_key"]
+        before, after = native.unpack(data), native.unpack(binary)
+        if set(before) != set(after):
+            raise ValueError("После замены изменился состав записей контейнера")
+        changed = {k for k in before if before[k] != after[k]}
+        if changed - {key, "versions"}:
+            raise ValueError(
+                "После замены изменились метаданные: "
+                + ", ".join(sorted(changed - {key, "versions"}))
+            )
+        nested = native.unpack(after[key], compressed=False)
+        if nested["text"].decode("utf-8-sig") != code:
+            raise ValueError("Модуль после записи не совпадает с новым")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix=".epf_", dir=dest.parent) as temp:
+            staged = Path(temp) / ("result" + epf.suffix)
+            staged.write_bytes(binary)
+            publish(staged, dest, force)
+        return {
+            epf.suffix[1:].lower(): str(dest),
+            "source": str(epf),
+            "format": info["format"],
+            "module": "Ext/ObjectModule.bsl",
+            "module_verified": True,
+            "metadata_verified": True,
+            **fingerprint(dest),
+        }
 
     def inspect(self, path, backend="auto"):
         epf = self.path(path)

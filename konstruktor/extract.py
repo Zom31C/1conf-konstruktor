@@ -128,6 +128,8 @@ class Reader:
                 RecursionError,
             ) as exc:
                 if service.select() == "native":
+                    if isinstance(exc, native.FormatError):
+                        raise service.format_error(exc) from exc
                     raise ValueError(f"Не удалось прочитать контейнер V8 автономно: {exc}") from exc
         elif service.backend == "native":
             service.select()

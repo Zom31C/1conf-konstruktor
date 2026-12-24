@@ -22,7 +22,9 @@ def create_server(service: Service):
             "Проверьте проект через epf_check, затем вызовите epf_build или erf_build. "
             "project — папка, путь к JSON или сам объект JSON. Пути ограничены рабочим каталогом. "
             "backend=native собирает и читает EPF и ERF без 1С, ibcmd проверяет выгрузкой платформы. "
-            "В режиме auto при отсутствии 1С используется native. Код модулей не выполняется."
+            "В режиме auto при отсутствии 1С используется native. "
+            "epf_patch_module заменяет модуль объекта в готовом EPF/ERF без 1С, сохраняя метаданные и версию формата. "
+            "Код модулей не выполняется."
         ),
         log_level="WARNING",
     )
@@ -63,6 +65,11 @@ def create_server(service: Service):
     def epf_to_project(source: str, folder: str = "", backend: Backend = "auto") -> dict:
         """Выгрузить EPF или ERF в новый проект с project.json, разметкой всех форм, модулями и макетами. Без folder создаёт <имя>_project."""
         return service.epf_to_project(source, folder, backend)
+
+    @server.tool()
+    def epf_patch_module(source: str, module: str, output: str = "", force: bool = False) -> dict:
+        """Заменить модуль объекта в готовом EPF или ERF без 1С. Сохраняются UUID, формы, макеты и версия формата (8.3.26, 8.3.27). module — путь к .bsl внутри --root или текст BSL. Результат — отдельный файл; модуль и метаданные сверяются повторно."""
+        return service.patch_module(source, module, output, force)
 
     @server.tool()
     def form_to_bsl(

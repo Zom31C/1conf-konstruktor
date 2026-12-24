@@ -106,6 +106,17 @@ def parser():
         "--force", action="store_true", help="заменить существующий файл после проверки"
     )
     platform_command("inspect", "показать состав готовой обработки или отчёта").add_argument("path")
+    patch = commands.add_parser(
+        "patch_module", help="заменить модуль объекта в готовом EPF или ERF без 1С"
+    )
+    patch.add_argument("source", help="файл .epf или .erf")
+    patch.add_argument("module", help="файл .bsl или - для текста модуля из stdin")
+    patch.add_argument(
+        "-o", "--output", default="", help="по умолчанию <имя>_patched.epf рядом с исходным"
+    )
+    patch.add_argument(
+        "--force", action="store_true", help="заменить существующий выходной файл"
+    )
     serve = platform_command("serve", "запустить сервер MCP stdio")
     serve.add_argument("--root", type=Path, default=Path.cwd(), help="рабочая папка MCP")
     return cli
@@ -142,6 +153,8 @@ def main():
             args["project"] = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
             if not isinstance(args["project"], dict):
                 raise ValueError("Ожидается JSON-объект проекта")
+        if args.get("module") == "-":
+            args["module"] = sys.stdin.buffer.read().decode("utf-8-sig")
         if action in ("example", "init") and args["title"] is None:
             args["title"] = "Расчёт услуг" if args["name"] == "РасчетУслуг" else args["name"]
         if action == "example":

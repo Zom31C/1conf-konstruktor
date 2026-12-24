@@ -1,4 +1,7 @@
-"""Автономная сборка EPF/ERF из дерева, созданного render. Формат платформы 8.3.26."""
+"""Автономная сборка EPF/ERF из дерева, созданного render. Формат сборки 8.3.26.
+
+Чтение и замена модуля объекта поддерживают форматы 8.3.26 и 8.3.27.
+"""
 
 import hashlib
 from uuid import UUID, uuid5
@@ -22,6 +25,37 @@ EPF_FORMS = Atom("d5b0e5ed-256d-401c-9c36-f630cafd8a62")
 ERF_FORMS = Atom("a3b368c0-29e2-11d6-a3c7-0050bae0a776")
 APPLICATION = Atom("1708fdaa-cbce-4289-b373-07a5a74bee91")
 VERSION = [[216, 0, [80326, 0]]]
+FORMATS = {80326: "8.3.26", 80327: "8.3.27"}
+
+
+class FormatError(ValueError):
+    """Файл корректен, но его формат не поддерживается автономным чтением."""
+
+    def __init__(self, number):
+        self.number = number
+        self.detected = f"8.{number // 100 % 100}.{number % 100}"
+        supported = ", ".join(FORMATS.values())
+        super().__init__(
+            f"Формат файла {self.detected}. Автономное чтение поддерживает: {supported}."
+        )
+
+
+def detect_format(files):
+    record = decode(files["version"])
+    if isinstance(record, list) and len(record) == 1 and isinstance(record[0], list):
+        record = record[0]
+    if (
+        not isinstance(record, list)
+        or len(record) != 3
+        or record[0] != 216
+        or record[1] != 0
+        or not isinstance(record[2], list)
+        or len(record[2]) != 2
+        or record[2][1] != 0
+        or not isinstance(record[2][0], int)
+    ):
+        raise ValueError("Неизвестная запись версии V8")
+    return record[2][0]
 
 
 def encode(record):
@@ -198,10 +232,9 @@ def decode(data):
 
 def catalog(files, suffix=None):
     """Читаем оглавление отдельно от содержимого форм, модулей и макетов."""
-    if decode(files["version"]) != VERSION:
-        raise ValueError(
-            "Автономное чтение поддерживает формат 8.3.26. Для других версий используйте ibcmd"
-        )
+    number = detect_format(files)
+    if number not in FORMATS:
+        raise FormatError(number)
     directory = decode(files["versions"])
     if (
         directory[0] != 1
@@ -259,15 +292,19 @@ def describe(files, suffix):
         "name": obj[2],
         "forms": {},
         "templates": {},
-        "native_format": "8.3.26",
+        "native_format": FORMATS[detect_format(files)],
         "native_xml_version": NATIVE_XML_VERSION,
     }
     names = {ZERO: ""}
     for name, uid in forms.items():
         names[uid] = name
         form = decode(files[str(uid) + ".0"])
-        result["forms"][name] = inspect_form(form)
-        if form[2]:
+        try:
+            result["forms"][name] = inspect_form(form)
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+            # Более новый формат платформы: состав формы читается частично.
+            result["forms"][name] = {"native_inspection": False, "error": str(exc)}
+        if len(form) > 2 and isinstance(form[2], str) and form[2]:
             modules[f"Forms/{name}/Ext/Form/Module.bsl"] = form[2]
     result["default_form"] = names[props[4]]
     schemas = {}
@@ -275,9 +312,23 @@ def describe(files, suffix):
         data = files[str(uid) + ".0"]
         if kind == 6:
             schemas[uid] = name
-            result["templates"][name] = schema_info(read_schema(data))
+            try:
+                result["templates"][name] = schema_info(read_schema(data))
+            except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+                result["templates"][name] = {
+                    "type": "DataCompositionSchema",
+                    "native_inspection": False,
+                    "error": str(exc),
+                }
         elif kind == 0:
-            result["templates"][name] = template_info(read_bytes(data))
+            try:
+                result["templates"][name] = template_info(read_bytes(data))
+            except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+                result["templates"][name] = {
+                    "type": "SpreadsheetDocument",
+                    "native_inspection": False,
+                    "error": str(exc),
+                }
         else:
             raise ValueError(f"Неподдерживаемый тип макета {name}")
     if report:
@@ -289,8 +340,9 @@ def describe(files, suffix):
 def execute(binary, source=None):
     if source:
         binary.write_bytes(assemble(source))
+    data = binary.read_bytes()
     try:
-        result, modules = describe(unpack(binary.read_bytes()), binary.suffix)
+        files = unpack(data)
     except (
         ValueError,
         TypeError,
@@ -300,7 +352,21 @@ def execute(binary, source=None):
         RecursionError,
         SyntaxError,
     ) as exc:
-        raise ValueError(f"Повреждён или не поддерживается файл V8: {exc}") from exc
+        raise ValueError(f"Повреждён контейнер V8: {exc}") from exc
+    try:
+        result, modules = describe(files, binary.suffix)
+    except FormatError:
+        raise
+    except (
+        ValueError,
+        TypeError,
+        KeyError,
+        IndexError,
+        AttributeError,
+        RecursionError,
+        SyntaxError,
+    ) as exc:
+        raise ValueError(f"Повреждена или не поддерживается запись V8: {exc}") from exc
     if source:
         folder = source.with_suffix("")
         for path in folder.rglob("*.bsl"):
@@ -308,3 +374,55 @@ def execute(binary, source=None):
             if modules.get(key) != path.read_bytes().decode("utf-8-sig"):
                 raise ValueError(f"После сборки изменился модуль {key}")
     return result
+
+
+def module_entry(files):
+    """Ключ записи модуля объекта и корневой UUID без разбора форм и макетов."""
+    index = decode(files["root"])
+    if index[0] != 2:
+        raise ValueError("Неподдерживаемая версия корневой записи V8")
+    root = index[1]
+    meta = decode(files[str(root)])
+    class_id, body = meta[3]
+    if class_id not in (Atom(CLASS_ID), Atom(REPORT_ID)):
+        raise ValueError("Ожидается внешняя обработка или отчёт")
+    obj = body[1][3][1]
+    return str(obj[1][2]) + ".0", root
+
+
+def patch_module(data, code):
+    """Заменить модуль объекта, сохранив UUID, формы, макеты и версию формата."""
+    try:
+        files = unpack(data)
+    except (
+        ValueError,
+        TypeError,
+        KeyError,
+        IndexError,
+        AttributeError,
+        RecursionError,
+        SyntaxError,
+    ) as exc:
+        raise ValueError(f"Повреждён контейнер V8: {exc}") from exc
+    number = detect_format(files)
+    if number not in FORMATS:
+        raise FormatError(number)
+    directory = decode(files["versions"])
+    if (
+        directory[0] != 1
+        or len(directory) != 2 + 2 * directory[1]
+        or set(directory[2::2]) != {"", *files}
+        or decode(files["copyinfo"])[0] != 4
+    ):
+        raise ValueError("Некорректный каталог метаданных V8")
+    key, root = module_entry(files)
+    if key not in files:
+        raise ValueError("В исходном файле нет модуля объекта")
+    nested = unpack(files[key], compressed=False)
+    if decode(nested["info"]) != [3, 1, 0, "", 0]:
+        raise ValueError("Неподдерживаемый модуль объекта")
+    nested["text"] = code.encode("utf-8-sig")
+    files[key] = pack(nested, compress=False)
+    files.pop("versions")
+    files["versions"] = versions(files, UUID(str(root)))
+    return pack(files), {"format": FORMATS[number], "module_key": key}
